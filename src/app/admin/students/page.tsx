@@ -54,17 +54,17 @@ const STUDENT_STATUSES: Student['status'][] = [
 
 const TARGET_UNI_FILTERS = [
   { id: 'ALL', label: 'Tất cả trường & khối' },
-  { id: 'HAU_V', label: 'HAU - Khối V' },
-  { id: 'HAU_H', label: 'HAU - Khối H' },
-  { id: 'HUCE_V', label: 'HUCE - Khối V' },
-  { id: 'HUCE_H', label: 'HUCE - Khối H' },
-  { id: 'MTCN_V', label: 'MTCN - Khối V' },
-  { id: 'MTCN_H', label: 'MTCN - Khối H' },
-  { id: 'NUAE', label: 'NUAE' },
-  { id: 'HNUE', label: 'HNUE' },
-  { id: 'VNUFA', label: 'VNUFA' },
-  { id: 'HOU', label: 'HOU' },
-  { id: 'VNU-SIS', label: 'VNU-SIS' },
+  { id: 'HAU_V', label: 'Đại học Kiến trúc Hà Nội (HAU) – Khối V' },
+  { id: 'HAU_H', label: 'Đại học Kiến trúc Hà Nội (HAU) – Khối H' },
+  { id: 'HUCE_V', label: 'Đại học Xây dựng Hà Nội (HUCE) – Khối V' },
+  { id: 'HUCE_H', label: 'Đại học Xây dựng Hà Nội (HUCE) – Khối H' },
+  { id: 'MTCN_V', label: 'Đại học Mỹ thuật Công nghiệp (MTCN) – Khối V' },
+  { id: 'MTCN_H', label: 'Đại học Mỹ thuật Công nghiệp (MTCN) – Khối H' },
+  { id: 'NUAE', label: 'Đại học Sư phạm Nghệ thuật Trung ương (NUAE)' },
+  { id: 'HNUE', label: 'Đại học Sư phạm Hà Nội (HNUE)' },
+  { id: 'VNUFA', label: 'Đại học Mỹ thuật Việt Nam (VNUFA)' },
+  { id: 'HOU', label: 'Đại học Mở Hà Nội (HOU)' },
+  { id: 'VNU-SIS', label: 'Trường Khoa học liên ngành và Nghệ thuật (VNU-SIS)' },
   { id: 'KHAC', label: 'Trường khác' },
 ];
 
@@ -660,7 +660,7 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
                     setTargetUniFilter(f.id);
                     setPage(1);
                   }}
-                  className={`px-3 h-8 rounded-pill text-[12px] font-semibold transition-all cursor-pointer border ${
+                  className={`max-w-full px-3 py-1.5 min-h-8 rounded-pill text-[12px] font-semibold transition-all cursor-pointer border ${
                     targetUniFilter === f.id
                       ? 'bg-primary text-white border-primary shadow-primary'
                       : 'bg-card text-muted-foreground border-line hover:text-foreground hover:bg-muted'
