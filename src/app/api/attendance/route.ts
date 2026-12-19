@@ -1,10 +1,10 @@
+import { notifyPortal } from '@/services/LiveUpdates';
 import { NextResponse } from 'next/server';
-import { repo } from '@/repositories';
+import { repo, ScheduleChangedError } from '@/repositories';
 import { AttendanceRecord, AttendanceStatus } from '@/types/attendance';
 import { getTodayDateStr, getNowTimeStr, timeToMinutes, daysBetween } from '@/utils/date';
 import { loadScheduleView } from '@/services/ScheduleViewService';
-import { getAttendanceRoster } from '@/services/AttendanceRosterService';
-import type { ScheduleSlot } from '@/types/schedule';
+import { getAttendanceRoster, pendingRecord } from '@/services/AttendanceRosterService';
 import { evaluateSlotWindow } from '@/services/StudentSessionService';
 import { authenticate, isSelfOrStaff } from '@/lib/auth/session';
 import { getTeacherClassIds, teacherTeachesClass, teacherTeachesStudent } from '@/lib/auth/studentScope';
@@ -24,13 +24,10 @@ async function deductSessionForAttendance(studentId: string, status: AttendanceS
 
   try {
     const invoices = await repo.getTuitionInvoicesByStudentId(studentId);
-    const availableInvoice = (invoices || []).find(
-      (inv) =>
-        inv &&
-        typeof inv.sessionCount === 'number' &&
-        inv.sessionCount > 0 &&
-        (inv.usedSessions || 0) < inv.sessionCount
-    );
+    const availableInvoice = invoices
+      .filter(inv => inv.status !== 'Đã hủy' && (inv.sessionCount ?? 0) > 0 &&
+        (inv.usedSessions ?? 0) < (inv.sessionCount ?? 0))
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id))[0];
     if (availableInvoice) {
       availableInvoice.usedSessions = (availableInvoice.usedSessions || 0) + 1;
       await repo.updateTuitionInvoice(availableInvoice);
@@ -95,21 +92,6 @@ export async function GET(request: Request) {
     const message = error instanceof Error ? error.message : 'Lỗi khi tải sổ điểm danh';
     return NextResponse.json({ records: [], error: message }, { status: 500 });
   }
-}
-
-function pendingRecord(slot: ScheduleSlot, studentId: string) {
-  return {
-    id: `ATT_ROSTER_${slot.id}_${studentId}`,
-    scheduleSlotId: slot.id,
-    studentId,
-    classId: slot.classId,
-    date: slot.date,
-    status: 'Chưa điểm danh' as const,
-    note: 'Học viên trong ca học',
-    method: 'MANUAL' as const,
-    updatedBy: 'SYSTEM',
-    updatedAt: new Date().toISOString(),
-  };
 }
 
 async function getAttendance(request: Request, allowStudentHistory: boolean) {
@@ -263,7 +245,7 @@ export async function POST(request: Request) {
       };
 
       const inserted = await repo.insertStudentCheckin(newRecord);
-      if (!inserted) {
+      if (inserted === 'duplicate') {
         const existing = (await repo.getAttendanceBySlotId(scheduleSlotId))
           .find((r) => r.studentId === studentId);
         return NextResponse.json(
@@ -273,15 +255,15 @@ export async function POST(request: Request) {
       }
       const saved = newRecord;
 
-      // Buổi lẻ đã dùng thì chốt `Đã học`, không cho huỷ nữa.
-      await settleBookingsAttended(repo, [saved]);
+      // RPC đã xử lý cả ba bước trong cùng giao dịch.
+      if (inserted !== 'settled') {
+        await settleBookingsAttended(repo, [saved]);
+        await deductSessionForAttendance(studentId, status);
+      }
 
       // Chốt buổi sang "Đã hoàn thành" khi buổi đã kết thúc, để lương giáo viên
       // và công nợ tính được (xem SlotSettlementService).
       await settleSlotStatusesFromAttendance([saved]);
-
-      // Tự động trừ 1 buổi (usedSessions) khỏi gói hoá đơn đang hoạt động của học sinh.
-      await deductSessionForAttendance(studentId, status);
 
       const studentObj = await repo.getStudentById(studentId);
       await repo.addAuditLog({
@@ -294,6 +276,7 @@ export async function POST(request: Request) {
         details: `Học sinh ${studentObj?.name || studentId} tự điểm danh nhanh: ${status} lúc ${nowTimeStr}`,
       });
 
+      notifyPortal([saved.studentId], 'attendance');
       return NextResponse.json({ success: true, record: saved });
     }
 
@@ -369,6 +352,7 @@ export async function POST(request: Request) {
         targetId: body.slotId || 'BATCH',
         details: `Cập nhật sổ điểm danh cho ${saved.length} học viên (Ca: ${body.slotId || 'Nhiều ca'})`,
       });
+      notifyPortal(saved.map(r => r.studentId), 'attendance');
       return NextResponse.json({ success: true, count: saved.length, records: saved });
     } else if (body.record) {
       if (body.record.status === 'Chưa điểm danh') {
@@ -390,11 +374,14 @@ export async function POST(request: Request) {
         targetId: saved.scheduleSlotId || saved.id,
         details: `Cập nhật điểm danh cho học viên ${saved.studentId} trạng thái: ${saved.status}`,
       });
+      notifyPortal([saved.studentId], 'attendance');
       return NextResponse.json({ success: true, record: saved });
     }
     return NextResponse.json({ success: false, error: 'Dữ liệu không hợp lệ' }, { status: 400 });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Không thể cập nhật điểm danh';
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    return NextResponse.json({ success: false, error: message }, {
+      status: err instanceof ScheduleChangedError ? 409 : 500,
+    });
   }
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
 import { RoleGuard } from '@/components/common/RoleGuard';
@@ -11,9 +11,11 @@ import { SearchInput } from '@/components/ui/SearchInput';
 import { Sheet } from '@/components/ui/Sheet';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { useToast } from '@/components/ui/Toast';
-import { ExtraSessionsPanel } from '@/components/student/ExtraSessionsPanel';
-import { ClassEntity, ClassSection } from '@/types/classroom';
-import { TimeShift, TIME_SHIFTS } from '@/types/schedule';
+import dynamic from 'next/dynamic';
+import { usePageState } from '@/hooks/usePageState';
+import type { CatalogClass as ClassEntity, ClassCatalog } from '@/app/api/student/classes/catalog';
+import { ClassSection } from '@/types/classroom';
+import { TIME_SHIFTS } from '@/types/schedule';
 import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
 import { useStudentCheckin } from '@/hooks/useStudentCheckin';
 import { overlapsWeekday } from '@/utils/weeklyOverlap';
@@ -31,6 +33,11 @@ import {
   ExternalLink,
   LogOut,
 } from 'lucide-react';
+
+const ExtraSessionsPanel = dynamic(
+  () => import('@/components/student/ExtraSessionsPanel').then(mod => mod.ExtraSessionsPanel),
+  { loading: () => <p role="status">Đang tải lịch buổi lẻ…</p> }
+);
 
 const DAY_LABELS: Record<number, string> = {
   2: 'Thứ 2',
@@ -63,7 +70,7 @@ interface Editor {
 // Ignore attendance counts and other unrelated changes while editing the schedule.
 function scheduleKey(rows: Editor['rows']) {
   return JSON.stringify(rows.map(({ day, saved, ambiguous, options }) => [
-    day, saved, ambiguous, options.map(s => [s.id, s.startTime, s.endTime]),
+    day, saved, ambiguous, options.map(s => [s.id, s.shiftId, s.startTime, s.endTime]),
   ]));
 }
 
@@ -73,46 +80,37 @@ export default function StudentClassesPage() {
   const { sessionMap, checkinState, handleCheckin, checking, refreshSessionState, syncFailed } =
     useStudentCheckin({ studentId });
   const toast = useToast();
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = usePageState('student.classes.search', '');
+  const [showExtras, setShowExtras] = usePageState('student.classes.extras', false);
   const [saving, setSaving] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [pendingLeave, setPendingLeave] = useState<ClassEntity | null>(null);
 
   const { data, refresh: loadData, loading, failed: loadFailed } = useLiveQuery(
-    studentId || null,
-    async signal => {
-      const [all, mine, times, staff] = await Promise.all([
-        readJson<{ classes: ClassEntity[] }>('/api/classes', signal),
-        readJson<{ classes: ClassEntity[] }>('/api/classes?studentId=' + encodeURIComponent(studentId || ''), signal),
-        readJson<{ shifts: TimeShift[] }>('/api/shifts', signal).catch(() => null),
-        readJson<{ teachers: { id: string; name: string }[] }>('/api/teachers', signal).catch(() => null),
-      ]);
-      const classes = all.classes.filter(cls => cls.status !== 'Đã kết thúc');
-      const ids = classes.map(cls => encodeURIComponent(cls.id)).join(',');
-      const { sectionsByClass } = ids
-        ? await readJson<{ sectionsByClass: Record<string, ClassSection[]> }>(
-          '/api/classes/sections?classIds=' + ids, signal
-        )
-        : { sectionsByClass: {} as Record<string, ClassSection[]> };
-      return {
-        classes, sectionsMap: sectionsByClass, enrolledIds: mine.classes.map(cls => cls.id),
-        shifts: times?.shifts ?? TIME_SHIFTS,
-        teacherNames: Object.fromEntries((staff?.teachers || []).map(t => [t.id, t.name])),
-      };
-    },
+    studentId ? 'student.classes:' + studentId : null,
+    signal => readJson<ClassCatalog>('/api/student/classes', signal),
     60000
   );
   const classes = data?.classes ?? [];
   const shifts = data?.shifts ?? TIME_SHIFTS;
-  const enrolledIds = data?.enrolledIds ?? [];
   const teacherNames = data?.teacherNames ?? {};
   const sectionsMap: Record<string, ClassSection[]> = data?.sectionsMap ?? {};
 
   const mySections = (cls: ClassEntity) => (sectionsMap[cls.id] || []).filter(sec => sec.isMine);
-  const isEnrolled = (cls: ClassEntity) => enrolledIds.includes(cls.id) || mySections(cls).length > 0;
-  const enrolledClasses = classes.filter(isEnrolled);
-  const openClasses = classes.filter(cls => !isEnrolled(cls) &&
-    weeklyRows(cls, sectionsMap[cls.id]).length > 0);
+  const { enrolledClasses, openClasses, enrolledIds, editableIds } = useMemo(() => {
+    const enrolledIds = new Set(data?.enrolledIds);
+    const editableIds = new Set<string>();
+    const openClasses: ClassEntity[] = [];
+    const enrolledClasses: ClassEntity[] = [];
+    if (!data) return { enrolledClasses, openClasses, enrolledIds, editableIds };
+    for (const cls of data.classes) {
+      const offered = weeklyRows(cls, data.sectionsMap[cls.id]).length > 0;
+      if (offered) editableIds.add(cls.id);
+      if (enrolledIds.has(cls.id)) enrolledClasses.push(cls);
+      else if (offered) openClasses.push(cls);
+    }
+    return { enrolledClasses, openClasses, enrolledIds, editableIds };
+  }, [data]);
   const activeSessions = Object.values(sessionMap).filter(slot => slot.window === 'open');
   const keyword = searchTerm.trim().toLowerCase();
   const matchesKeyword = (cls: ClassEntity) => !keyword || [
@@ -129,7 +127,8 @@ export default function StudentClassesPage() {
 
   const selected = editor ? groupChoices(editor.rows, editor.choices) : [];
   const latest = classes.find(cls => cls.id === editor?.cls.id);
-  const stale = editor && (!latest || isEnrolled(latest) !== editor.editing ||
+  const stale = editor && (!latest || enrolledIds.has(latest.id) !== editor.editing ||
+    latest.shiftId !== editor.cls.shiftId || latest.startTime !== editor.cls.startTime || latest.endTime !== editor.cls.endTime ||
     scheduleKey(weeklyRows(latest, sectionsMap[latest.id], editor.editing)) !== scheduleKey(editor.rows));
   const unresolved = editor?.rows.some(row => row.ambiguous && editor.choices[row.day] === '');
   const unchanged = editor?.editing && editor.rows.every(row => editor.choices[row.day] === row.saved);
@@ -236,6 +235,9 @@ export default function StudentClassesPage() {
             />
           </div>
 
+          {loadFailed && data && (
+            <p role="status" className="text-sm text-warning">Chưa cập nhật được lớp học. Đang hiển thị dữ liệu gần nhất.</p>
+          )}
           {syncFailed && (
             <p role="status" className="text-sm text-warning">Chưa cập nhật được điểm danh. Đang kết nối lại…</p>
           )}
@@ -276,7 +278,7 @@ export default function StudentClassesPage() {
               <div className="h-52 rounded-card bg-muted animate-pulse border border-line" />
               <div className="h-52 rounded-card bg-muted animate-pulse border border-line" />
             </div>
-          ) : loadFailed ? (
+          ) : loadFailed && !data ? (
             <EmptyState icon={<AlertCircle size={24} />} title="Không tải được dữ liệu lớp học"
               action={<Button onClick={() => void loadData()}>Thử lại</Button>} />
           ) : (
@@ -311,7 +313,7 @@ export default function StudentClassesPage() {
                           </div>
                           {renderClassInfo(cls, true)}
                           <div className="flex flex-wrap gap-2">
-                            <Button variant="secondary" className="grow" disabled={saving || !weeklyRows(cls, sectionsMap[cls.id]).length}
+                            <Button variant="secondary" className="grow" disabled={saving || !editableIds.has(cls.id)}
                               onClick={() => openEditor(cls, true)} icon={<Calendar size={14} />}>
                               Đổi ca theo ngày
                             </Button>
@@ -342,7 +344,17 @@ export default function StudentClassesPage() {
               </section>
 
               {/* Buổi lẻ: học từng buổi của lớp đang mở */}
-              {currentUser?.id && <ExtraSessionsPanel studentId={currentUser.id} />}
+              {studentId && (
+                <section className="space-y-3">
+                  <Button variant="secondary" aria-expanded={showExtras} aria-controls="extra-sessions"
+                    onClick={() => setShowExtras(value => !value)} icon={<Calendar size={16} />}>
+                    {showExtras ? 'Ẩn lịch buổi lẻ' : 'Xem và đăng ký buổi lẻ'}
+                  </Button>
+                  <div id="extra-sessions">
+                    {showExtras && <ExtraSessionsPanel key={studentId} studentId={studentId} />}
+                  </div>
+                </section>
+              )}
 
               {/* Lớp đang mở */}
               <section className="space-y-3">
@@ -373,7 +385,8 @@ export default function StudentClassesPage() {
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                     {visibleOpenClasses.map((cls) => (
-                      <Card key={cls.id} className="flex flex-col justify-between">
+                      <Card key={cls.id} className="flex flex-col justify-between"
+                        style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 320px' }}>
                         <div className="space-y-3.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">

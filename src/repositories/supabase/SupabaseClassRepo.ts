@@ -1,5 +1,6 @@
 import { bumpReferenceVersion, REFERENCE_CACHE_SCOPE } from '@/lib/cache/referenceCache';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ScheduleChangedError } from '../IRepository';
 import type { ClassEntity, ClassSection, EnrollmentUpdate } from '@/types/classroom';
 import type { StudentSlotSwap } from '@/types/schedule';
 import { diffRoster } from '@/utils/rosterDiff';
@@ -299,6 +300,17 @@ export class SupabaseClassRepo {
     const client = this.getClient();
     if (!client) throw new Error('Supabase Cloud client is not configured.');
     const { classId, studentId, previous, desired, wasEnrolled } = update;
+    const rpc = await client.rpc('save_student_schedule', {
+      p_class_id: classId, p_student_id: studentId, p_was_enrolled: wasEnrolled,
+      p_previous: previous, p_desired: desired,
+    });
+    if (!rpc.error) {
+      bumpReferenceVersion(REFERENCE_CACHE_SCOPE);
+      return;
+    }
+    // Chỉ khi máy chủ chưa có RPC mới chạy luồng ghi tương thích cũ.
+    if (rpc.error.code === '40001') throw new ScheduleChangedError('Lịch đã thay đổi, vui lòng tải lại trước khi lưu.');
+    if (rpc.error.code !== 'PGRST202') throw new Error(rpc.error.message);
     const writeSections = async (choices: EnrollmentUpdate['desired']) => {
       if (!choices.length) return;
       const rows = choices.map(({ sectionId, scheduleDays }) => ({

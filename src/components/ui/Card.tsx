@@ -57,16 +57,16 @@ export const StatCard: React.FC<{
     info: 'bg-info-soft text-foreground',
   };
   return (
-    <Card className={cn('flex items-center gap-4', className)}>
+    <Card className={cn('flex items-center gap-4 max-sm:p-4', className)}>
       {icon && (
-        <span className={cn('w-11 h-11 rounded-field flex items-center justify-center shrink-0 [&_svg]:block', tones[tone])}>
+        <span className={cn('w-11 h-11 rounded-field hidden sm:flex items-center justify-center shrink-0 [&_svg]:block', tones[tone])}>
           {icon}
         </span>
       )}
       <div className="min-w-0">
-        <p className="text-[12px] font-medium text-muted-foreground truncate">{label}</p>
+        <p className="text-[12px] font-medium text-muted-foreground break-words">{label}</p>
         <p className="text-xl font-extrabold text-foreground tabular leading-tight">{value}</p>
-        {hint && <p className="text-[12px] text-muted-foreground truncate">{hint}</p>}
+        {hint && <p className="text-[12px] text-muted-foreground break-words">{hint}</p>}
       </div>
     </Card>
   );

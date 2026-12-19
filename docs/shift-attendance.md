@@ -7,7 +7,7 @@
 - Thời khóa biểu lấy tên lớp và giờ thực tế từ máy chủ. Với buổi cũ không có mã ca, hệ thống dùng mã khung giờ và thứ đã chọn nếu có. Buổi không có cả hai mã dùng danh sách chung của lớp.
 - Giờ Việt Nam do máy chủ xác định. Hệ thống mở điểm danh 10 phút trước ca và cho phép đến hết phút kết thúc. Sau 30 phút kể từ giờ bắt đầu, học viên tự điểm danh được ghi nhận đi muộn.
 - Sổ điểm danh phân biệt chưa điểm danh và vắng. Lịch sử học viên chỉ bổ sung dòng chưa điểm danh của hôm nay. Các ngày trước chỉ hiển thị bản ghi thực tế để tránh suy diễn chuyên cần từ lịch hiện tại.
-- Khi tab hiển thị, trạng thái điểm danh cập nhật mỗi 15 giây. Danh mục lớp và lịch dạy của giáo viên cập nhật mỗi phút. Khi quay lại tab, dữ liệu được tải lại. Lỗi đồng bộ sẽ hiện cảnh báo.
+- Khi tab hiển thị, sổ và trạng thái điểm danh tải lại khi nhận tín hiệu Realtime. Nếu mất kết nối trực tiếp, hai chức năng này kiểm tra mỗi 15 giây. Danh mục lớp và lịch dạy của giáo viên cập nhật mỗi phút. Khi quay lại tab, dữ liệu được tải lại. Lỗi đồng bộ sẽ hiện cảnh báo.
 - Giáo viên và quản trị viên chỉ lưu những dòng đã chỉnh sửa. Không thao tác đồng thời trên cùng một bản ghi hoặc cùng một lịch đăng ký từ hai thiết bị.
 
 ## Kiểm tra hồi quy với dữ liệu thử nghiệm
@@ -20,4 +20,4 @@
 
 ## Phụ thuộc dữ liệu
 
-Dùng các bảng hiện có trong dự án. Cần có cột class_section_students.schedule_days, bảng student_slot_swaps, bảng student_session_bookings và ràng buộc duy nhất trên cặp mã buổi và mã học viên trong attendance_records. Thao tác lưu nhiều ca dùng các lệnh Supabase riêng có bước khôi phục nếu ghi lỗi, chưa có giao dịch chung giữa các bảng.
+Dùng các bảng hiện có trong dự án. Cần có cột class_section_students.schedule_days, bảng student_slot_swaps, bảng student_session_bookings và ràng buộc duy nhất trên cặp mã buổi và mã học viên trong attendance_records. Khi đã áp dụng [migration giao dịch](../supabase/migration_20261219_schedule_checkin.sql), việc lưu lịch theo thứ và việc tự điểm danh kèm trừ buổi đều dùng giao dịch riêng cho từng thao tác. Nếu chưa có hàm mới, ứng dụng vẫn dùng cơ chế ghi cũ. Xem [hướng dẫn vận hành](portal-performance.md).

@@ -1,5 +1,6 @@
+import { notifyPortal } from '@/services/LiveUpdates';
 import { NextResponse } from 'next/server';
-import { repo } from '@/repositories';
+import { repo, ScheduleChangedError } from '@/repositories';
 import { overlapsWeekday } from '@/utils/weeklyOverlap';
 import { getClassTimeRange } from '@/utils/schedule';
 import { ClassEntity, ClassSection, SectionChoice } from '@/types/classroom';
@@ -179,10 +180,12 @@ export async function POST(request: Request) {
       targetResource: 'CLASS_ENROLLMENT', targetId: classId,
       details: `${action} ${studentId} - ${classId} - ${desired.map(s => s.sectionId + ' [' + s.scheduleDays.join(',') + ']').join(', ')}`,
     });
+    notifyPortal([studentId], 'schedule');
     return NextResponse.json({
       success: true, message, targetSectionId: target?.id, targetShiftId: target?.shiftId,
     });
   } catch (error) {
-    return invalid(error instanceof Error ? error.message : 'Lỗi xử lý gán lớp', 500);
+    return invalid(error instanceof Error ? error.message : 'Lỗi xử lý gán lớp',
+      error instanceof ScheduleChangedError ? 409 : 500);
   }
 }

@@ -1,11 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Header } from '@/components/common/Header';
 import { RoleGuard } from '@/components/common/RoleGuard';
 import { useApp } from '@/context/AppContext';
-import { AttendanceRecord, AttendanceStatus } from '@/types/attendance';
+import { AttendanceStatus } from '@/types/attendance';
 import {
   StatCard,
   Button,
@@ -24,11 +24,10 @@ import {
 } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { getTodayDateStr, getNowTimeStr } from '@/utils/date';
-import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
-import { useAttendanceRegister } from '@/hooks/useAttendanceRegister';
-import type { ScheduleSlotWithClassName } from '@/repositories/IRepository';
+import { usePageState } from '@/hooks/usePageState';
+import { useAttendanceRegister, type RegisterRow } from '@/hooks/useAttendanceRegister';
 import { formatSlotShortLabel } from '@/utils/schedule';
-import { QuickStudentModal } from '@/components/common/QuickStudentModal';
+import dynamic from 'next/dynamic';
 import {
   CheckCircle2,
   Clock,
@@ -40,7 +39,11 @@ import {
   Calendar,
 } from 'lucide-react';
 
-interface AttendanceRowItem extends AttendanceRecord {
+const QuickStudentModal = dynamic(() => import('@/components/common/QuickStudentModal').then(m => m.QuickStudentModal));
+
+const registerRow = (row: RegisterRow) => row;
+
+interface AttendanceRowItem extends RegisterRow {
   _index: number;
 }
 
@@ -51,9 +54,9 @@ function AttendanceContent() {
   const classIdParam = searchParams.get('classId');
   const toast = useToast();
 
-  const [date, setDate] = useState('');
-  const [choice, setSelectedSlotId] = useState(slotIdParam || '');
-  const [students, setStudents] = useState<Record<string, { id: string; name: string }>>({});
+  const context = searchParams.toString();
+  const [date, setDate] = usePageState('teacherRegisterDate:' + context, searchParams.get('date') || '');
+  const [choice, setSelectedSlotId] = usePageState('teacherRegisterSlot:' + context, slotIdParam || '');
   const [saving, setSaving] = useState(false);
   const [quickStudentId, setQuickStudentId] = useState<string | null>(null);
 
@@ -67,36 +70,11 @@ function AttendanceContent() {
   const [makeupOriginalSlotId, setMakeupOriginalSlotId] = useState('');
   const [makeupReason, setMakeupReason] = useState('');
 
-  const scheduleUrl = isReady && currentUser?.id
-    ? '/api/schedule?teacherId=' + encodeURIComponent(currentUser.id)
-    : null;
-  const { data, failed: scheduleFailed, loading: loadingSchedule } = useLiveQuery(
-    scheduleUrl,
-    signal => readJson<{ slots: ScheduleSlotWithClassName[] }>(scheduleUrl!, signal),
-    60000
-  );
-  const available = (data?.slots || []).filter(s => s.status !== 'Đã hủy' && s.status !== 'Đổi lịch');
-  const today = getTodayDateStr();
-  const preferred = available.find(s => s.id === slotIdParam) ||
-    (classIdParam && available.find(s => s.classId === classIdParam && s.date >= today)) || undefined;
-  const selectedDate = date || preferred?.date || today;
-  const slots = available.filter(s => s.date === selectedDate);
-  const selectedSlotId = slots.find(s => s.id === choice)?.id ||
-    (choice === 'ALL' && slots.length > 1 ? 'ALL' : slots.find(s => s.id === preferred?.id)?.id || slots[0]?.id || '');
-  const { records, changes, edit, saved, loading: loadingRecords, failed } = useAttendanceRegister(
-    slots.filter(s => selectedSlotId === 'ALL' || s.id === selectedSlotId).map(s => s.id),
-    row => row
-  );
-  const loading = loadingSchedule || loadingRecords;
-
-  useEffect(() => {
-    if (!isReady || !currentUser?.id) return;
-    const controller = new AbortController();
-    readJson<{ students: { id: string; name: string }[] }>('/api/students?limit=1000', controller.signal)
-      .then(({ students }) => setStudents(Object.fromEntries(students.map(s => [s.id, s]))))
-      .catch(() => { if (!controller.signal.aborted) toast.error('Không tải được danh sách học viên'); });
-    return () => controller.abort();
-  }, [currentUser?.id, isReady]);
+  const { records, changes, edit, saved, loading, failed, students, slots, selected: selectedSlotId, date: resolvedDate } =
+    useAttendanceRegister({
+      enabled: isReady && !!currentUser?.id, date, slotId: choice, classId: classIdParam || undefined,
+    }, registerRow);
+  const selectedDate = date || resolvedDate || getTodayDateStr();
 
   const handleStatusChange = (index: number, status: AttendanceStatus) => {
     const row = records[index];
@@ -112,7 +90,7 @@ function AttendanceContent() {
 
   const openMakeupSheet = (index: number) => {
     const rec = records[index];
-    const st = students[rec.studentId];
+    const st = students.get(rec.studentId);
     setMakeupTarget({
       slotId: rec.scheduleSlotId,
       studentId: rec.studentId,
@@ -225,7 +203,7 @@ function AttendanceContent() {
       key: 'student',
       header: 'Học viên',
       render: (r) => {
-        const student = students[r.studentId];
+        const student = students.get(r.studentId);
         return (
           <div className="flex items-center gap-3 min-w-[160px]">
             <Avatar name={student?.name || r.studentId} size={36} />
@@ -248,7 +226,7 @@ function AttendanceContent() {
       header: 'Trạng thái điểm danh',
       render: (r) => (
         <div className="flex items-center gap-1.5 flex-wrap">
-          {String(r.status) === 'Chưa điểm danh' && <Badge tone="neutral">Chưa điểm danh</Badge>}
+          {r.status === 'Chưa điểm danh' && <Badge tone="neutral">Chưa điểm danh</Badge>}
           {(
             [
               'Có mặt',
@@ -340,7 +318,7 @@ function AttendanceContent() {
         <Field label="Ngày học">
           <Input type="date" value={selectedDate} onChange={e => { setDate(e.target.value); setSelectedSlotId(''); }} />
         </Field>
-        {(failed || scheduleFailed) && <p role="alert">Chưa cập nhật được sổ điểm danh. Hệ thống đang thử lại.</p>}
+        {(failed) && <p role="alert">Chưa cập nhật được sổ điểm danh. Hệ thống đang thử lại.</p>}
         {/* Slot selector */}
         {slots.length > 0 ? (
           <div className="bg-card border border-line rounded-card shadow-card p-4 space-y-3">
@@ -360,7 +338,7 @@ function AttendanceContent() {
             <SegmentedControl
               items={slotTabItems}
               value={selectedSlotId}
-              onChange={setSelectedSlotId}
+              onChange={id => { setDate(selectedDate); setSelectedSlotId(id); }}
             />
           </div>
         ) : (
@@ -433,7 +411,7 @@ function AttendanceContent() {
             emptyDescription="Ca học chưa có dữ liệu điểm danh hoặc danh sách học viên."
             emptyIcon={<Users size={28} />}
             renderMobile={(r) => {
-              const student = students[r.studentId];
+              const student = students.get(r.studentId);
               return (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -449,7 +427,7 @@ function AttendanceContent() {
                         </p>
                         <p className="text-[12px] text-muted-foreground tabular">{r.studentId}</p>
                         {selectedSlotId === 'ALL' && <p className="text-xs">{slots.find(s => s.id === r.scheduleSlotId)?.className || r.classId} · {slots.find(s => s.id === r.scheduleSlotId)?.startTime}</p>}
-                        {String(r.status) === 'Chưa điểm danh' && <Badge tone="neutral">Chưa điểm danh</Badge>}
+                        {r.status === 'Chưa điểm danh' && <Badge tone="neutral">Chưa điểm danh</Badge>}
                       </div>
                     </div>
                     <Badge
@@ -570,7 +548,7 @@ function AttendanceContent() {
               variant="primary"
               size="md"
               loading={saving}
-              disabled={loading || saving || !changes.length || failed || scheduleFailed}
+              disabled={loading || saving || !changes.length || failed}
               onClick={handleSaveAll}
               icon={<Save size={16} />}
             >
@@ -624,7 +602,7 @@ function AttendanceContent() {
         </div>
       </Sheet>
 
-      <QuickStudentModal studentId={quickStudentId} onClose={() => setQuickStudentId(null)} />
+      {quickStudentId && <QuickStudentModal studentId={quickStudentId} onClose={() => setQuickStudentId(null)} />}
     </div>
   );
 }

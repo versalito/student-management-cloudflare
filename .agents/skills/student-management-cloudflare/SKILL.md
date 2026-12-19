@@ -103,6 +103,7 @@ Bảng dưới là nguồn sự thật cho phạm vi tính năng. Khi thêm tín
 | 11 | Audit log | admin | audit_logs | done |
 | 12 | Chấm công giáo viên theo ca | teacher, admin | schedule_slots (checkin_time, checkout_time, checkin_status, checkin_method, checkin_note) | done |
 | 13 | Đặt buổi lẻ (không mua gói) | student | student_session_bookings, schedule_slots | done |
+| 14 | Tổng quan theo vai trò, sổ theo ngày và cập nhật qua LiveUpdates | student, teacher, admin | attendance_records, schedule_slots, class_section_students | done |
 
 Đổi `TODO` thành `in-progress` hoặc `done` khi làm. Giữ đúng thứ tự ưu tiên triển khai.
 
@@ -141,6 +142,8 @@ Chi tiết từng quy trình: [references/feature-workflow.md](references/featur
 - Buổi lẻ do `ScheduleViewService` gắn `source: 'booking'` + `bookingId`; TKB chỉ hiện badge
   "Lịch lẻ" và nút Huỷ (gọi `DELETE /api/student/bookings`) khi có `source === 'booking'`.
   Server chặn huỷ sau giờ bắt đầu — client chỉ phản ánh, không tự quyết định.
+
+- Kênh Realtime chỉ truyền tín hiệu rỗng để tải lại API theo quyền. Xem [hiệu năng cổng học tập](../../../docs/portal-performance.md).
 
 ## Bảo mật & dữ liệu
 

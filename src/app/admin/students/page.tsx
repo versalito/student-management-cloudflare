@@ -8,7 +8,9 @@ import { RoleGuard } from '@/components/common/RoleGuard';
 import { Student } from '@/types/student';
 import { ClassEntity } from '@/types/classroom';
 import { formatClassTimeLabel } from '@/utils/schedule';
-import { QuickStudentModal } from '@/components/common/QuickStudentModal';
+import dynamic from 'next/dynamic';
+import { usePageState } from '@/hooks/usePageState';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
 import {
   Card,
   Button,
@@ -35,6 +37,8 @@ import {
   Minus,
   FolderKanban,
 } from 'lucide-react';
+
+const QuickStudentModal = dynamic(() => import('@/components/common/QuickStudentModal').then(m => m.QuickStudentModal));
 
 const STATUS_OPTIONS: { value: Student['status'] | 'ALL'; label: string }[] = [
   { value: 'Đang học', label: 'Đang học' },
@@ -83,18 +87,17 @@ export default function AdminStudentsPage() {
   const toast = useToast();
 
   const [students, setStudents] = useState<Student[]>([]);
-  const [statusTab, setStatusTab] = useState<Student['status'] | 'ALL'>('Đang học');
-  const [school, setSchool] = useState('ALL');
-  const [block, setBlock] = useState('');
+  const [statusTab, setStatusTab] = usePageState<Student['status'] | 'ALL'>('admin.students.statusTab', 'Đang học');
+  const [school, setSchool] = usePageState('admin.students.school', 'ALL');
+  const [block, setBlock] = usePageState('admin.students.block', '');
   const targetUniFilter = block ? school + '_' + block.replace(/^KHOI_/, '') : school;
-  const latestRequest = useRef(0);
   const [editingSessionStudent, setEditingSessionStudent] = useState<Student | null>(null);
   const [editSessionInput, setEditSessionInput] = useState<number>(12);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState<boolean>(false);
-  const [classes, setClasses] = useState<ClassEntity[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const activeRequest = useRef<AbortController | null>(null);
+  const [searchTerm, setSearchTerm] = usePageState('admin.students.searchTerm', '');
+  const [page, setPage] = usePageState('admin.students.page', 1);
+  const [pageSize, setPageSize] = usePageState('admin.students.pageSize', 20);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [quickStudentId, setQuickStudentId] = useState<string | null>(null);
@@ -150,47 +153,63 @@ export default function AdminStudentsPage() {
     remainingSessions: 12,
   });
 
-  const loadStudents = async (
+  const catalog = useLiveQuery(
+    showAddModal || selectedStudent ? '/api/classes' : null,
+    signal => readJson<{ classes: ClassEntity[] }>('/api/classes', signal),
+    60000
+  );
+  const classes = catalog.data?.classes ?? [];
+  const emptyClasses = catalog.loading ? 'Đang tải lớp học…' :
+    catalog.failed ? 'Không tải được danh sách lớp.' : 'Chưa có lớp học nào trong hệ thống.';
+
+  const loadStudents = React.useCallback(async (
     p = 1,
     limit = 20,
     search = '',
     status = statusTab,
     uni = targetUniFilter
   ) => {
-    const request = ++latestRequest.current;
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setLoading(true);
     try {
-      const [stRes, clsRes] = await Promise.all([
-        fetch(
-          `/api/students?page=${p}&limit=${limit}&search=${encodeURIComponent(search)}` +
-            `&status=${encodeURIComponent(status)}&uni=${encodeURIComponent(uni)}`
-        ),
-        fetch('/api/classes'),
-      ]);
+      const stRes = await fetch(
+        `/api/students?page=${p}&limit=${limit}&search=${encodeURIComponent(search)}` +
+          `&status=${encodeURIComponent(status)}&uni=${encodeURIComponent(uni)}`,
+        { signal: controller.signal, cache: 'no-store' }
+      );
       const stData = await stRes.json();
-      const clsData = await clsRes.json();
-      if (request !== latestRequest.current) return;
+      if (controller.signal.aborted) return;
       if (!stRes.ok) throw new Error(stData.error || 'Không thể tải danh sách học viên');
       setStudents(stData.students || []);
       setTotal(stData.total || 0);
-      setClasses(clsData.classes || []);
     } catch (e) {
-      if (request !== latestRequest.current) return;
+      if (controller.signal.aborted) return;
       setStudents([]);
       setTotal(0);
       toast.error(e instanceof Error ? e.message : 'Không thể tải danh sách học viên');
     } finally {
-      if (request === latestRequest.current) setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  };
+  }, [statusTab, targetUniFilter, toast]);
 
+  const previousSearch = useRef(searchTerm);
   useEffect(() => {
-    loadStudents(page, pageSize, searchTerm, statusTab, targetUniFilter);
-     
-  }, [page, pageSize, searchTerm, statusTab, targetUniFilter]);
+    const delay = previousSearch.current !== searchTerm && searchTerm ? 250 : 0;
+    previousSearch.current = searchTerm;
+    const timer = setTimeout(() => {
+      void loadStudents(page, pageSize, searchTerm, statusTab, targetUniFilter);
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+      activeRequest.current?.abort();
+    };
+  }, [loadStudents, page, pageSize, searchTerm, statusTab, targetUniFilter]);
 
   const handleRowStatusChange = async (student: Student, newStatus: Student['status']) => {
-    if (!student || !newStatus || newStatus === student.status) return;
+    if (!student || !newStatus || newStatus === student.status || isUpdatingStatus) return;
+    setIsUpdatingStatus(true);
     try {
       const res = await fetch(`/api/students/${student.id}`, {
         method: 'PATCH',
@@ -206,8 +225,10 @@ export default function AdminStudentsPage() {
       } else {
         toast.error(data.error || 'Cập nhật trạng thái thất bại');
       }
-    } catch (e: any) {
-      toast.error(e?.message || 'Lỗi mạng khi cập nhật trạng thái');
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Lỗi mạng khi cập nhật trạng thái');
+    } finally {
+      setIsUpdatingStatus(false);
     }
   };
 
@@ -1208,7 +1229,7 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
                   </label>
                 ))}
                 {classes.length === 0 && (
-                  <p className="text-xs text-subtle-foreground">Chưa có lớp học nào trong hệ thống.</p>
+                  <p className="text-xs text-subtle-foreground">{emptyClasses}</p>
                 )}
               </div>
             </Field>
@@ -1281,7 +1302,7 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
               })}
               {classes.length === 0 && (
                 <div className="p-6 text-center text-sm text-muted-foreground">
-                  Chưa có lớp học nào trong hệ thống.
+                  {emptyClasses}
                 </div>
               )}
             </div>
@@ -1320,7 +1341,7 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
             </p>
           </div>
         </Sheet>
-      <QuickStudentModal studentId={quickStudentId} onClose={() => setQuickStudentId(null)} />
+      {quickStudentId && <QuickStudentModal studentId={quickStudentId} onClose={() => setQuickStudentId(null)} />}
       </div>
     </RoleGuard>
   );

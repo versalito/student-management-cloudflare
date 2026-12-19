@@ -5,14 +5,14 @@ import Link from 'next/link';
 import { Header } from '@/components/common/Header';
 import { RoleGuard } from '@/components/common/RoleGuard';
 import { LiveSessionTracker } from '@/components/attendance/LiveSessionTracker';
-import { QuickStudentModal } from '@/components/common/QuickStudentModal';
+import dynamic from 'next/dynamic';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
+import type { AdminOverview } from '@/app/api/admin/overview/route';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardHeader, StatCard } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
 import { LinkButton } from '@/components/ui/LinkButton';
 import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { getTodayDateStr } from '@/utils/date';
 import { formatSlotBadgeLabel } from '@/utils/schedule';
 import { 
   Users, 
@@ -30,27 +30,10 @@ import {
   CalendarCheck2
 } from 'lucide-react';
 
-export default function AdminDashboardPage() {
-  const [stats, setStats] = useState({
-    totalStudents: 0,
-    totalTeachers: 0,
-    totalClasses: 0,
-    totalRevenue: 0,
-    totalPayroll: 0,
-    outstandingDebt: 0,
-  });
-  const [recentLogs, setRecentLogs] = useState<any[]>([]);
-  const [todaySlots, setTodaySlots] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+const QuickStudentModal = dynamic(() => import('@/components/common/QuickStudentModal').then(m => m.QuickStudentModal));
+const overviewUrl = '/api/admin/overview';
 
-  // Accordion Tab States
-  const [openLiveTab, setOpenLiveTab] = useState(true);
-  const [openFinanceTab, setOpenFinanceTab] = useState(false);
-  const [openScheduleTab, setOpenScheduleTab] = useState(false);
-
-  // Quick Student Modal
-  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
-
+function DashboardHeading() {
   // Live Clock & Ngày tháng
   const [currentTime, setCurrentTime] = useState<string>('');
   const [currentDate, setCurrentDate] = useState<string>('');
@@ -58,64 +41,38 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      setCurrentTime(now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-      setCurrentDate(now.toLocaleDateString('vi-VN', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' }));
+      setCurrentTime(now.toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setCurrentDate(now.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' }));
     };
     updateTime();
     const timer = setInterval(updateTime, 1000);
     return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    async function loadData() {
-      try {
-        const fetchSafe = async (url: string) => {
-          try {
-            const res = await fetch(url);
-            if (!res.ok) return {};
-            return await res.json();
-          } catch (e) {
-            return {};
-          }
-        };
-
-        const [tuitionData, logsData, slotsData, studentsData, teachersData, classesData] = await Promise.all([
-          fetchSafe('/api/finance'),
-          fetchSafe('/api/audit'),
-          fetchSafe(`/api/schedule?date=${getTodayDateStr()}`),
-          fetchSafe('/api/students?limit=1'),
-          fetchSafe('/api/teachers'),
-          fetchSafe('/api/classes'),
-        ]);
-
-        let totalRevenue = 0;
-        let outstandingDebt = 0;
-        if (tuitionData.invoices) {
-          tuitionData.invoices.forEach((inv: any) => {
-            totalRevenue += inv.paidAmount;
-            outstandingDebt += inv.remainingAmount;
-          });
-        }
-
-        setStats({
-          totalStudents: studentsData.total ?? (studentsData.students?.length || 0),
-          totalTeachers: teachersData.teachers?.length || 0,
-          totalClasses: classesData.classes?.length || 0,
-          totalRevenue,
-          totalPayroll: 0,
-          outstandingDebt,
-        });
-
-        setRecentLogs(logsData.logs ? logsData.logs.slice(0, 8) : []);
-        setTodaySlots(slotsData.slots ? slotsData.slots.slice(0, 6) : []);
-      } catch (e) {
-        console.error('Error loading dashboard stats:', e);
-      } finally {
-        setIsLoading(false);
+  return (
+    <PageHeader
+      title="Tổng quan vận hành"
+      subtitle={currentDate ? `${currentDate} • ${currentTime}` : 'Đang cập nhật thời gian...'}
+      action={
+        <div className="flex items-center gap-2">
+          <LinkButton href="/admin/calendar" variant="secondary" size="md" icon={<CalendarDays size={16} />}>
+            Lịch dạy
+          </LinkButton>
+          <LinkButton href="/admin/attendance" variant="primary" size="md" icon={<Clock size={16} />}>
+            Điểm danh
+          </LinkButton>
+        </div>
       }
-    }
-    loadData();
-  }, []);
+    />
+  );
+}
+
+export default function AdminDashboardPage() {
+  const { data, failed } = useLiveQuery(overviewUrl, signal => readJson<AdminOverview>(overviewUrl, signal), 120000);
+  const { stats, recentLogs = [], todaySlots = [] } = data ?? {};
+  const isLoading = !data && !failed;
+  const [openLiveTab, setOpenLiveTab] = useState(true);
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
 
   return (
     <RoleGuard allowedRoles={['ADMIN']}>
@@ -126,47 +83,35 @@ export default function AdminDashboardPage() {
         />
 
         <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
-          <PageHeader
-            title="Tổng quan vận hành"
-            subtitle={currentDate ? `${currentDate} • ${currentTime}` : 'Đang cập nhật thời gian...'}
-            action={
-              <div className="flex items-center gap-2">
-                <LinkButton href="/admin/calendar" variant="secondary" size="md" icon={<CalendarDays size={16} />}>
-                  Lịch dạy
-                </LinkButton>
-                <LinkButton href="/admin/attendance" variant="primary" size="md" icon={<Clock size={16} />}>
-                  Điểm danh
-                </LinkButton>
-              </div>
-            }
-          />
+          <DashboardHeading />
+          {failed && <p role="alert">Chưa cập nhật được tổng quan. Hệ thống sẽ thử lại.</p>}
 
           {/* Thống kê chỉ số chính */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <StatCard
               label="Tổng học viên"
-              value={stats.totalStudents}
+              value={stats?.totalStudents ?? '—'}
               hint="Hồ sơ quản lý"
               icon={<Users size={20} />}
               tone="primary"
             />
             <StatCard
               label="Giảng viên & Lớp"
-              value={`${stats.totalTeachers} GV / ${stats.totalClasses} lớp`}
+              value={stats ? `${stats.totalTeachers} GV / ${stats.totalClasses} lớp` : '—'}
               hint="Đang hoạt động"
               icon={<GraduationCap size={20} />}
               tone="info"
             />
             <StatCard
               label="Học phí đã thu"
-              value={`${(stats.totalRevenue / 1_000_000).toFixed(1)} tr`}
+              value={stats ? `${(stats.totalRevenue / 1_000_000).toFixed(1)} tr` : '—'}
               hint="Tổng thu ghi nhận"
               icon={<Receipt size={20} />}
               tone="success"
             />
             <StatCard
               label="Dư nợ cần thu"
-              value={`${(stats.outstandingDebt / 1_000_000).toFixed(1)} tr`}
+              value={stats ? `${(stats.outstandingDebt / 1_000_000).toFixed(1)} tr` : '—'}
               hint="Chờ thanh toán"
               icon={<Activity size={20} />}
               tone="warning"
@@ -240,12 +185,12 @@ export default function AdminDashboardPage() {
                           </div>
                           <div className="min-w-0">
                             <p className="font-bold text-foreground truncate">
-                              {slot.subject} <span className="font-mono text-muted-foreground font-normal">({slot.classId})</span>
+                              {slot.className || slot.subject} <span className="font-mono text-muted-foreground font-normal">({slot.classId})</span>
                             </p>
                             <p className="text-[12px] text-muted-foreground mt-0.5 flex items-center gap-2 flex-wrap">
                               <span className="font-semibold text-foreground tabular">{slot.startTime} - {slot.endTime}</span>
                               <span>•</span>
-                              <span>GV: {slot.teacherId}</span>
+                              <span>GV: {slot.teacherName || slot.teacherId}</span>
                             </p>
                           </div>
                         </div>
@@ -254,7 +199,7 @@ export default function AdminDashboardPage() {
                             {slot.status || 'Kế hoạch'}
                           </Badge>
                           <LinkButton
-                            href={`/admin/attendance?classId=${slot.classId}&date=${getTodayDateStr()}`}
+                            href={`/admin/attendance?classId=${slot.classId}&date=${slot.date}&slotId=${slot.id}`}
                             variant="secondary"
                             size="sm"
                           >
@@ -376,10 +321,10 @@ export default function AdminDashboardPage() {
         </main>
 
         {/* Quick Student Popover Modal */}
-        <QuickStudentModal 
-          studentId={selectedStudentId} 
-          onClose={() => setSelectedStudentId(null)} 
-        />
+        {selectedStudentId && <QuickStudentModal
+          studentId={selectedStudentId}
+          onClose={() => setSelectedStudentId(null)}
+        />}
       </div>
     </RoleGuard>
   );

@@ -1,56 +1,27 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Header } from '@/components/common/Header';
 import { RoleGuard } from '@/components/common/RoleGuard';
 import { LiveSessionTracker } from '@/components/attendance/LiveSessionTracker';
 import { TeacherCheckinCard } from '@/components/attendance/TeacherCheckinCard';
-import { QuickStudentModal } from '@/components/common/QuickStudentModal';
+import dynamic from 'next/dynamic';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
+import type { TeacherOverview } from '@/app/api/teacher/overview/route';
 import { useApp } from '@/context/AppContext';
-import { StatCard, Card, CardHeader, Badge, Button, EmptyState, LinkButton } from '@/components/ui';
+import { StatCard, Card, CardHeader, Badge, EmptyState, LinkButton } from '@/components/ui';
 import { BookOpen, CheckCircle2, Inbox, Clock, CalendarDays, ArrowRight, Headphones } from 'lucide-react';
+
+const QuickStudentModal = dynamic(() => import('@/components/common/QuickStudentModal').then(m => m.QuickStudentModal));
+const overviewUrl = '/api/teacher/overview';
 
 export default function TeacherDashboardPage() {
   const { currentUser, isReady } = useApp();
-  const [classes, setClasses] = useState<any[]>([]);
-  const [slots, setSlots] = useState<any[]>([]);
-  const [requests, setRequests] = useState<any[]>([]);
-  const [payroll, setPayroll] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
   const [quickStudentId, setQuickStudentId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!isReady || !currentUser?.id) return;
-
-    async function load() {
-      try {
-        const [clsRes, slotsRes, reqRes, payRes] = await Promise.all([
-          fetch(`/api/classes?teacherId=${currentUser?.id || ''}`),
-          fetch(`/api/schedule?teacherId=${currentUser?.id || ''}`),
-          fetch(`/api/requests?teacherId=${currentUser?.id || ''}`),
-          fetch(`/api/payroll?teacherId=${currentUser?.id || ''}`),
-        ]);
-
-        const clsData = await clsRes.json();
-        const slotsData = await slotsRes.json();
-        const reqData = await reqRes.json();
-        const payData = await payRes.json();
-
-        setClasses(clsData.classes || []);
-        setSlots(slotsData.slots || []);
-        setRequests(reqData.requests || []);
-        setPayroll(payData.payroll || null);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
-      }
-    }
-    load();
-  }, [currentUser, isReady]);
-
-  const completedSlots = slots.filter((s) => s.status === 'Đã hoàn thành').length;
-  const pendingRequests = requests.filter((r) => r.status === 'CHỜ_DUYỆT').length;
+  const { data, failed } = useLiveQuery(isReady ? overviewUrl : null,
+    signal => readJson<TeacherOverview>(overviewUrl, signal), 120000);
+  const { classCount, netSalary, slots = [], totalSlots, completedSlots, pendingRequests, requests = [] } = data ?? {};
+  const loading = !data && !failed;
 
   return (
     <RoleGuard allowedRoles={['TEACHER', 'ADMIN']}>
@@ -61,36 +32,37 @@ export default function TeacherDashboardPage() {
         />
 
         <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
+          {failed && <p role="alert">Chưa cập nhật được tổng quan. Hệ thống sẽ thử lại.</p>}
           {/* KPI StatCards */}
           <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <StatCard
               label="Lớp phụ trách"
-              value={loading ? '—' : classes.length}
+              value={classCount ?? '—'}
               hint="Lớp học đang quản lý"
               icon={<BookOpen size={20} />}
               tone="primary"
             />
             <StatCard
               label="Ca dạy hoàn thành"
-              value={loading ? '—' : `${completedSlots}/${slots.length}`}
+              value={!data ? '—' : `${completedSlots}/${totalSlots}`}
               hint="Tiến độ phân công"
               icon={<CheckCircle2 size={20} />}
               tone="success"
             />
             <StatCard
               label="Đơn chờ duyệt"
-              value={loading ? '—' : pendingRequests}
-              hint="Đơn xin nghỉ của học viên"
+              value={pendingRequests ?? '—'}
+              hint="Đơn của học viên"
               icon={<Inbox size={20} />}
               tone="warning"
             />
             <StatCard
               label="Thù lao tính theo ca"
               value={
-                loading
+                netSalary == null
                   ? '—'
-                  : payroll?.netSalary
-                  ? `${(payroll.netSalary / 1000000).toFixed(1)} tr`
+                  : netSalary
+                  ? `${(netSalary / 1000000).toFixed(1)} tr`
                   : '0 đ'
               }
               hint="Theo ca dạy hoàn thành"
@@ -120,7 +92,7 @@ export default function TeacherDashboardPage() {
                 subtitle="Các ca học gần nhất cần chuẩn bị bài giảng"
                 action={
                   <LinkButton href="/teacher/schedule" variant="ghost" size="sm" icon={<ArrowRight size={14} />}>
-                    Xem tất cả ({slots.length})
+                    Xem tất cả ({totalSlots ?? '—'})
                   </LinkButton>
                 }
               />
@@ -134,12 +106,12 @@ export default function TeacherDashboardPage() {
               ) : slots.length === 0 ? (
                 <EmptyState
                   icon={<CalendarDays size={28} />}
-                  title="Chưa có ca dạy"
-                  description="Hiện tại chưa có ca học nào được phân công."
+                  title="Chưa có ca dạy sắp tới"
+                  description="Hiện không có ca đang diễn ra hoặc sắp bắt đầu."
                 />
               ) : (
                 <div className="divide-y divide-line">
-                  {slots.slice(0, 5).map((slot) => {
+                  {slots.map((slot) => {
                     const dateParts = (slot.date || '').split('-');
                     const day = dateParts[2] || '';
                     const month = dateParts[1] || '';
@@ -157,7 +129,7 @@ export default function TeacherDashboardPage() {
                           </div>
                           <div className="min-w-0">
                             <div className="font-bold text-foreground text-sm truncate">
-                              {slot.classId} {slot.subject ? `• ${slot.subject}` : ''}
+                              {slot.className || slot.classId} {slot.subject && slot.subject !== slot.className ? `• ${slot.subject}` : ''}
                             </div>
                             <div className="text-muted-foreground flex items-center gap-2 mt-0.5 tabular">
                               <span>
@@ -187,7 +159,7 @@ export default function TeacherDashboardPage() {
                             {slot.status}
                           </Badge>
                           <LinkButton
-                            href={`/teacher/attendance?slotId=${slot.id}&classId=${slot.classId}`}
+                            href={`/teacher/attendance?slotId=${slot.id}&classId=${slot.classId}&date=${slot.date}`}
                             variant="secondary"
                             size="sm"
                           >
@@ -205,7 +177,7 @@ export default function TeacherDashboardPage() {
             <Card className="space-y-4 flex flex-col">
               <CardHeader
                 title="Yêu cầu từ học viên"
-                subtitle="Đơn xin nghỉ mới nhất"
+                subtitle="Đơn mới nhất"
                 action={
                   <LinkButton href="/teacher/requests" variant="ghost" size="sm" icon={<ArrowRight size={14} />}>
                     Xem tất cả
@@ -223,11 +195,11 @@ export default function TeacherDashboardPage() {
                 <EmptyState
                   icon={<Inbox size={28} />}
                   title="Không có yêu cầu"
-                  description="Hiện tại không có đơn xin nghỉ nào cần xử lý."
+                  description="Hiện tại không có đơn nào cần xử lý."
                 />
               ) : (
                 <div className="space-y-2.5 flex-1 overflow-y-auto">
-                  {requests.slice(0, 4).map((req) => (
+                  {requests.map((req) => (
                     <div
                       key={req.id}
                       className="p-3 rounded-card bg-muted/60 border border-line space-y-1.5 text-xs"
@@ -258,7 +230,7 @@ export default function TeacherDashboardPage() {
                       </p>
                       <div className="text-[11px] text-subtle-foreground flex items-center justify-between">
                         <span>
-                          Xin nghỉ học • Lớp{' '}
+                          {req.type === 'DOI_CA' ? 'Đổi ca' : 'Xin nghỉ học'} • Lớp{' '}
                           {req.classId}
                         </span>
                         <span className="tabular">
@@ -273,10 +245,10 @@ export default function TeacherDashboardPage() {
           </div>
         </main>
 
-        <QuickStudentModal
+        {quickStudentId && <QuickStudentModal
           studentId={quickStudentId}
           onClose={() => setQuickStudentId(null)}
-        />
+        />}
       </div>
     </RoleGuard>
   );

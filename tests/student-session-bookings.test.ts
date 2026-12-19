@@ -302,6 +302,12 @@ test('Học buổi lẻ (student_session_bookings)', async (t) => {
       updatedAt: nowIso,
     });
     await repo.createTuitionInvoice({
+      id: 'TUI_CANCELLED', studentId: 'ST004', classId: 'CLS_DEDUCT',
+      title: 'Gói đã hủy', sessionCount: 10, usedSessions: 1,
+      amount: 0, paidAmount: 0, remainingAmount: 0,
+      dueDate: '2000-01-01', status: 'Đã hủy',
+    });
+    await repo.createTuitionInvoice({
       id: 'TUI_DEDUCT',
       studentId: 'ST004',
       classId: 'CLS_DEDUCT',
@@ -329,6 +335,7 @@ test('Học buổi lẻ (student_session_bookings)', async (t) => {
     assert.equal(res.status, 200, 'Điểm danh buổi lẻ phải thành công');
 
     const after = (await repo.getTuitionInvoicesByStudentId('ST004')).find((i) => i.id === 'TUI_DEDUCT');
+    assert.equal((await repo.getTuitionInvoiceById('TUI_CANCELLED'))?.usedSessions, 1);
     assert.equal(after?.usedSessions, 3, 'Điểm danh 1 buổi phải trừ đúng 1 buổi trong gói');
 
     // Lần hai bị chặn 409 nên không được trừ thêm buổi nào.

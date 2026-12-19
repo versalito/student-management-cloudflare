@@ -16,7 +16,7 @@ import type { Student } from '@/types/student';
 import type { Teacher } from '@/types/teacher';
 import type { ClassEntity, ClassSection, EnrollmentUpdate } from '@/types/classroom';
 import type { ScheduleSlot, ClassRequest, TimeShift, StudentSlotSwap } from '@/types/schedule';
-import type { AttendanceRecord } from '@/types/attendance';
+import type { AttendanceRecord, StudentCheckinResult } from '@/types/attendance';
 import type { TuitionInvoice, PayrollRecord } from '@/types/finance';
 import type { SessionPackage } from '@/types/package';
 import type { AuditLog } from '@/types/audit';
@@ -293,6 +293,12 @@ export class SupabaseRepository implements IRepository {
   public getAttendanceBySlotId(slotId: string): Promise<AttendanceRecord[]> {
     return this.attendances.getAttendanceBySlotId(slotId);
   }
+  public getAttendanceSummary(studentId: string) {
+    return this.attendances.getAttendanceSummary(studentId);
+  }
+  public getAttendancePage(studentId: string, offset: number, size: number) {
+    return this.attendances.getAttendancePage(studentId, offset, size);
+  }
   public getAttendanceByStudentId(studentId: string, range?: { from: string; to: string }): Promise<AttendanceRecord[]> {
     return this.attendances.getAttendanceByStudentId(studentId, range);
   }
@@ -305,7 +311,7 @@ export class SupabaseRepository implements IRepository {
   public getAttendanceByMonth(month: string): Promise<AttendanceRecord[]> {
     return this.attendances.getAttendanceByMonth(month);
   }
-  public insertStudentCheckin(record: AttendanceRecord): Promise<boolean> {
+  public insertStudentCheckin(record: AttendanceRecord): Promise<StudentCheckinResult> {
     return this.attendances.insertStudentCheckin(record);
   }
 

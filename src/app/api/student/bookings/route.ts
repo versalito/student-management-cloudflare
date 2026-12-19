@@ -1,3 +1,4 @@
+import { notifyPortal } from '@/services/LiveUpdates';
 import { NextResponse } from 'next/server';
 import { repo } from '@/repositories';
 import { BookingService } from '@/services/BookingService';
@@ -83,6 +84,7 @@ export async function POST(request: Request) {
       });
     }
 
+    if (!alreadyBooked) notifyPortal([booking.studentId], 'schedule');
     return NextResponse.json({ success: true, booking, alreadyBooked }, { status: alreadyBooked ? 200 : 201 });
   } catch (err) {
     if (err instanceof Error && 'code' in err) {
@@ -124,6 +126,7 @@ export async function DELETE(request: Request) {
       targetId: slotId,
       details: `Huỷ đăng ký buổi lẻ ${slotId} của học viên ${studentId}`,
     });
+    notifyPortal([booking.studentId], 'schedule');
     return NextResponse.json({ success: true, booking });
   } catch (err) {
     if (err instanceof Error && 'code' in err) {

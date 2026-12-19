@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
-import Link from 'next/link';
+import React, { useState, useMemo, useSyncExternalStore } from 'react';
+import dynamic from 'next/dynamic';
+import { DayAgenda } from './DayAgenda';
+import { usePageState } from '@/hooks/usePageState';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
 import { RoleGuard } from '@/components/common/RoleGuard';
@@ -14,12 +16,10 @@ import { LinkButton } from '@/components/ui/LinkButton';
 import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Sheet } from '@/components/ui/Sheet';
-import { QuickClassModal } from '@/components/common/QuickClassModal';
 import { Field, Textarea } from '@/components/ui/Field';
 import { useToast } from '@/components/ui/Toast';
 import { useStudentCheckin } from '@/hooks/useStudentCheckin';
 import {
-  Clock,
   BookOpen,
   Video,
   ExternalLink,
@@ -31,29 +31,22 @@ import {
   CheckCircle2,
   Trash2,
 } from 'lucide-react';
-import { getTodayDateStr, dateToDayOfWeek, getWeekDates, shiftDate, getNowTimeStr, minutesTo24h, timeToMinutes } from '@/utils/date';
+import { getTodayDateStr, getWeekDates, shiftDate, getNowTimeStr, timeToMinutes } from '@/utils/date';
 import { cn } from '@/lib/cn';
-import {
-  computeTimelineBounds,
-  buildTicksBetween,
-  layoutDaySlots,
-  TimelineNowMarker,
-} from '@/components/schedule/Timeline';
 
-const DAY_LABELS: Record<number, string> = {
-  2: 'Thứ 2',
-  3: 'Thứ 3',
-  4: 'Thứ 4',
-  5: 'Thứ 5',
-  6: 'Thứ 6',
-  7: 'Thứ 7',
-  8: 'Chủ nhật',
-};
+const QuickClassModal = dynamic(() => import('@/components/common/QuickClassModal').then(mod => mod.QuickClassModal));
+const WeeklyGrid = dynamic(() => import('./WeeklyGrid'), {
+  loading: () => <div role="status" className="h-64 bg-muted animate-pulse rounded-card" aria-label="Đang tải lịch tuần" />,
+});
 
-function formatDayLabel(dateStr: string): string {
-  const day = dateToDayOfWeek(dateStr) ?? 2;
-  const [, m, dd] = dateStr.split('-');
-  return `${DAY_LABELS[day]} (${dd}/${m})`;
+const COMPACT_SCREEN = '(max-width: 767px)';
+function watchScreen(onChange: () => void) {
+  const screen = window.matchMedia?.(COMPACT_SCREEN);
+  screen?.addEventListener('change', onChange);
+  return () => screen?.removeEventListener('change', onChange);
+}
+function compactScreen() {
+  return window.matchMedia?.(COMPACT_SCREEN).matches ?? true;
 }
 
 function formatWeekRange(weekDates: string[]): string {
@@ -67,7 +60,11 @@ function formatWeekRange(weekDates: string[]): string {
 
 export default function StudentSchedulePage() {
   const { currentUser, isReady } = useApp();
-  const [weekRefDate, setWeekRefDate] = useState(getTodayDateStr());
+  const [weekRefDate, setWeekRefDate] = usePageState('student.schedule.week', getTodayDateStr());
+  const [selected, selectDate] = usePageState('student.schedule.day', '');
+  const [view, setView] = usePageState<'day' | 'week' | 'auto'>('student.schedule.view', 'auto');
+  const compact = useSyncExternalStore(watchScreen, compactScreen, () => true);
+  const dayView = view === 'day' || (view === 'auto' && compact);
   const toast = useToast();
   const [absenceSlot, setAbsenceSlot] = useState<ScheduleSlotWithClassName | null>(null);
   const [absenceReason, setAbsenceReason] = useState('');
@@ -76,23 +73,26 @@ export default function StudentSchedulePage() {
   // Modal xem thông tin lớp học
   const [selectedClassForModal, setSelectedClassForModal] = useState<{ classId: string; slot?: ScheduleSlot } | null>(null);
   // Cửa sổ điểm danh do server quyết định; TKB chỉ hiển thị đúng trạng thái đó.
-  const { sessionState, checking, checkinState, handleCheckin, refreshSessionState } =
+  const { sessionState, sessionMap, checking, checkinState, handleCheckin, refreshSessionState } =
     useStudentCheckin({ studentId: currentUser?.id });
   const todayStr = sessionState?.today || getTodayDateStr();
   const nowTimeStr = sessionState?.now || getNowTimeStr();
 
-  const weekDates = getWeekDates(weekRefDate);
+  const weekDates = useMemo(() => getWeekDates(weekRefDate), [weekRefDate]);
   const scheduleUrl = isReady && currentUser?.id
     ? `/api/schedule?studentId=${encodeURIComponent(currentUser.id)}&from=${weekDates[0]}&to=${weekDates[6]}`
     : null;
   const { data, loading, failed, refresh: loadSchedule } = useLiveQuery(
     scheduleUrl,
-    (signal) => readJson<{ slots: ScheduleSlotWithClassName[] }>(scheduleUrl!, signal)
+    (signal) => readJson<{ slots: ScheduleSlotWithClassName[] }>(scheduleUrl!, signal),
+    60000
   );
   const weekSlots = useMemo(() => data?.slots ?? [], [data]);
   const goPrevWeek = () => setWeekRefDate(shiftDate(weekRefDate, -7));
   const goNextWeek = () => setWeekRefDate(shiftDate(weekRefDate, 7));
-  const goThisWeek = () => setWeekRefDate(todayStr);
+  const goThisWeek = () => { setWeekRefDate(todayStr); selectDate(todayStr); };
+  const selectedDay = weekDates.includes(selected) ? selected :
+    weekSlots.find(s => s.date >= todayStr)?.date ?? weekSlots[0]?.date ?? weekRefDate;
 
   const openAbsenceModal = (slot: ScheduleSlotWithClassName) => {
     setAbsenceSlot(slot);
@@ -154,95 +154,103 @@ export default function StudentSchedulePage() {
     }
   };
 
-  // Trục giờ co giãn vừa đủ cho các buổi học trong tuần, không còn 06:00 – 23:00 trống trải
-  const bounds = useMemo(() => computeTimelineBounds(weekSlots), [weekSlots]);
-  const ticks = useMemo(
-    () => buildTicksBetween(bounds.startMinutes, bounds.endMinutes, 30),
-    [bounds.startMinutes, bounds.endMinutes]
-  );
-  const PX_PER_MINUTE = 1.75;
-  const WEEK_ROW_HEIGHT_PX = (bounds.endMinutes - bounds.startMinutes) * PX_PER_MINUTE;
-  const minuteToTopPx = (minutes: number): number =>
-    (Math.min(Math.max(minutes, bounds.startMinutes), bounds.endMinutes) - bounds.startMinutes) *
-    PX_PER_MINUTE;
-  const boundsLabel = `${minutesTo24h(bounds.startMinutes)} – ${minutesTo24h(bounds.endMinutes)}`;
+  const renderSlot = (slot: ScheduleSlotWithClassName, conflict: boolean) => {
+    const booking = slot.source === 'booking';
+    const started = slot.date < todayStr || (slot.date === todayStr && timeToMinutes(nowTimeStr) >= timeToMinutes(slot.startTime));
+    const state = slot.date === todayStr || sessionMap[slot.id]
+      ? checkinState(slot) : null;
+    const actionStyle = dayView ? 'px-2' : 'h-6 px-1 text-[10px] gap-1';
+    return (
+      <>
+        <button type="button" className="block w-full text-left" onClick={() => setSelectedClassForModal({ classId: slot.classId, slot })}>
+          <span className="flex items-center flex-wrap gap-1">
+            <Badge tone="primary" className="text-[10px] px-1.5">{slot.shiftId ? 'Ca ' + slot.shiftId : 'Chi tiết'}</Badge>
+            {slot.endTime < slot.startTime && <Badge tone="warning" className="text-[10px]">Qua đêm</Badge>}
+            {booking && <Badge tone="primary" className="text-[10px]">Lịch lẻ</Badge>}
+            {conflict && <Badge tone="warning" className="text-[10px]">Trùng giờ</Badge>}
+          </span>
+          <span className={cn('block font-semibold text-primary tabular mt-1', dayView ? 'text-sm' : 'text-[11px]')}>
+            {slot.startTime} – {slot.endTime}
+          </span>
+          <span className={cn('block font-bold text-foreground leading-tight break-words hover:underline', dayView ? 'mt-1 text-base' : 'text-xs')}>
+            {slot.className || slot.classId}
+          </span>
+          {slot.teacherName && <span className={cn('block text-muted-foreground', dayView ? 'text-sm' : 'text-[11px]')}>{slot.teacherName}</span>}
+        </button>
+        <div className={cn('border-t border-line/60 pt-1 mt-1', dayView ? 'text-sm' : 'text-[11px]')}>
+          {slot.meetingLink ? (
+            <a href={slot.meetingLink} target="_blank" rel="noopener noreferrer"
+              className={cn('inline-flex items-center gap-1 text-primary font-semibold hover:underline', dayView && 'min-h-11')}>
+              <Video size={14} /> Phòng online <ExternalLink size={12} />
+            </a>
+          ) : <span className="text-muted-foreground">Trực tiếp</span>}
+        </div>
+        <div className={cn('grid py-1', dayView ? 'gap-2' : 'gap-1')}>
+          {state?.type === 'open' && (
+            <Button className={actionStyle} disabled={!!checking} loading={checking === slot.id}
+              onClick={() => handleCheckin(slot)} icon={<CheckCircle2 size={14} />}>Điểm danh</Button>
+          )}
+          {state?.type === 'done' && (
+            <Badge tone="info" className={cn('justify-center', dayView ? 'py-2' : 'text-[10px] px-1')}>
+              {state.status} {state.time}
+            </Badge>
+          )}
+          {state?.type === 'closed' && (
+            <span title={state.reason} className={cn('text-muted-foreground', dayView ? 'text-sm' : 'truncate text-[10px]')}>{state.reason}</span>
+          )}
+          {booking ? (
+            <Button variant="danger-outline" className={actionStyle} disabled={started || !!cancelingBookingId}
+              loading={cancelingBookingId === slot.id} onClick={() => cancelBooking(slot)} icon={<Trash2 size={12} />}>
+              {started ? 'Đã bắt đầu' : 'Huỷ buổi'}
+            </Button>
+          ) : (
+            <div className={cn('grid gap-1', dayView && 'grid-cols-2')}>
+              <Button variant="danger-outline" className={actionStyle} onClick={() => openAbsenceModal(slot)}
+                icon={<CalendarX2 size={12} />}>Xin vắng</Button>
+              <LinkButton href="/student/classes" variant="secondary" className={actionStyle}
+                icon={<ArrowRightLeft size={12} />}>Đổi ca</LinkButton>
+            </div>
+          )}
+        </div>
+      </>
+    );
+  };
 
   return (
     <RoleGuard allowedRoles={['STUDENT', 'ADMIN']}>
       <div className="flex-1 flex flex-col min-h-screen">
         <Header
           title="Thời khóa biểu"
-          subtitle={`Lịch học theo tuần của học viên ${currentUser?.name || ''} (${currentUser?.id || ''})`}
+          subtitle={`Lịch học của học viên ${currentUser?.name || ''} (${currentUser?.id || ''})`}
         />
 
         <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
           {failed && <p role="alert">Chưa cập nhật được lịch học. Hệ thống đang thử lại.</p>}
-          {/* Thanh tổng quan & nút chuyển tới lớp học */}
-          <Card padded className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-[15px] font-bold text-foreground">
-                Tổng số buổi học trong tuần{' '}
-                <span className="text-primary text-base font-extrabold tabular">
-                  {weekSlots.length}
-                </span>{' '}
-                buổi
-              </h3>
-              <p className="text-[13px] text-muted-foreground mt-0.5">
-                Hiển thị lịch học theo tuần từ Thứ 2 đến Chủ nhật theo khung giờ thực tế
-              </p>
-            </div>
-            <LinkButton
-              href="/student/classes"
-              variant="secondary"
-              icon={<BookOpen size={15} />}
-              fullWidth
-              className="shrink-0 w-full sm:w-auto"
-            >
-              Tra cứu & đổi ca học
-            </LinkButton>
-          </Card>
-
-          {/* Bộ điều hướng tuần */}
-          <Card padded className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 bg-muted p-1 rounded-field border border-line">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-8 w-8"
-                  onClick={goPrevWeek}
-                  aria-label="Tuần trước"
-                >
-                  <ChevronLeft size={16} />
-                </Button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-8 w-8"
-                  onClick={goNextWeek}
-                  aria-label="Tuần sau"
-                >
-                  <ChevronRight size={16} />
-                </Button>
+          <Card className="space-y-3 p-3 sm:p-4">
+            <div className="flex flex-wrap gap-2 items-center justify-between">
+              <div role="group" aria-label="Kiểu hiển thị" className="flex items-center gap-1 rounded-pill bg-muted p-1">
+                {(['day', 'week'] as const).map(mode => {
+                  const active = dayView === (mode === 'day');
+                  return (
+                    <Button key={mode} size="sm" variant={active ? 'primary' : 'ghost'}
+                      aria-pressed={active} onClick={() => setView(mode)}>
+                      {mode === 'day' ? 'Ngày' : 'Tuần'}
+                    </Button>
+                  );
+                })}
               </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={goThisWeek}
-                icon={<CalendarDays size={14} />}
-              >
-                Tuần này
-              </Button>
+              <LinkButton href="/student/classes" variant="ghost" size="sm" className="px-2 text-primary" icon={<BookOpen size={15} />}>
+                Đổi ca học
+              </LinkButton>
             </div>
-
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span>Tuần</span>
-              <strong className="text-foreground text-sm font-bold tabular">
+            <div className="flex items-center justify-between gap-1 border-t border-line pt-2">
+              <Button size="icon" variant="ghost" onClick={goPrevWeek} aria-label="Tuần trước"><ChevronLeft size={17} /></Button>
+              <div className="text-sm font-bold text-center tabular">
                 {formatWeekRange(weekDates)}
-              </strong>
-              <Badge tone="primary" className="tabular">
-                {weekSlots.length} buổi
-              </Badge>
+                <div className="text-xs font-normal text-muted-foreground">{weekSlots.length} buổi</div>
+              </div>
+              <Button size="icon" variant="ghost" onClick={goNextWeek} aria-label="Tuần sau"><ChevronRight size={17} /></Button>
+              <Button variant="secondary" size="sm" onClick={goThisWeek} className="px-3">Hôm nay</Button>
             </div>
           </Card>
 
@@ -265,262 +273,12 @@ export default function StudentSchedulePage() {
               />
             </Card>
           ) : (
-            <Card padded={false} className="overflow-hidden">
-              <div className="p-3 bg-muted/30 border-b border-line text-xs text-muted-foreground flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <Clock size={13} className="text-primary" />
-                  <span>Khung giờ {boundsLabel}</span>
-                </div>
-                <span className="sm:hidden text-[11px] text-muted-foreground">
-                  Vuốt ngang để xem đủ tuần
-                </span>
-              </div>
-
-              <div className="overflow-x-auto">
-                <div className="min-w-[960px]">
-                  {/* Hàng Header ngày */}
-                  <div className="flex border-b border-line bg-muted/40">
-                    <div className="w-14 shrink-0 border-r border-line" />
-                    {weekDates.map((d) => {
-                      const isToday = d === todayStr;
-                      return (
-                        <div
-                          key={d}
-                          className={`flex-1 min-w-[125px] text-center px-2 py-2.5 border-l border-line first:border-l-0 ${
-                            isToday ? 'bg-primary-soft/50 text-primary-ink' : 'text-foreground'
-                          }`}
-                        >
-                          <div
-                            className={`text-[12px] font-bold ${
-                              isToday ? 'text-primary-ink' : 'text-foreground'
-                            }`}
-                          >
-                            {formatDayLabel(d)}
-                          </div>
-                          <div className="text-[10px] font-mono text-muted-foreground mt-0.5">
-                            {d}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Thân Timeline */}
-                  <div className="flex">
-                    {/* Cột nhãn giờ bên trái */}
-                    <div className="w-14 shrink-0 border-r border-line bg-muted/20">
-                      <div className="relative" style={{ height: `${WEEK_ROW_HEIGHT_PX}px` }}>
-                        {ticks.map((t) => (
-                          <div
-                            key={t.minutes}
-                            className="absolute right-1.5 text-[10px] font-mono font-medium text-muted-foreground whitespace-nowrap -translate-y-1/2"
-                            style={{ top: minuteToTopPx(t.minutes) }}
-                          >
-                            {t.label}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* 7 cột ngày */}
-                    {weekDates.map((d) => {
-                      const isToday = d === todayStr;
-                      const daySlots = weekSlots.filter((s) => s.date === d);
-                      return (
-                        <div
-                          key={d}
-                          className={`flex-1 min-w-[125px] border-l border-line relative first:border-l-0 ${
-                            isToday ? 'bg-primary-soft/10' : ''
-                          }`}
-                        >
-                          {/* Lưới giờ ngang */}
-                          <div className="absolute inset-0 pointer-events-none">
-                            {ticks.map((t) => (
-                              <div
-                                key={t.minutes}
-                                className={`absolute left-0 right-0 h-px ${
-                                  t.minutes % 60 === 0 ? 'bg-line' : 'bg-line/40'
-                                }`}
-                                style={{ top: minuteToTopPx(t.minutes) }}
-                              />
-                            ))}
-                          </div>
-
-                          {/* Khối slot trong ngày */}
-                          <div
-                            className="relative"
-                            style={{ height: `${WEEK_ROW_HEIGHT_PX}px` }}
-                          >
-                            {isToday && (
-                              <TimelineNowMarker
-                                startMinutes={bounds.startMinutes}
-                                endMinutes={bounds.endMinutes}
-                                pixelsPerMinute={PX_PER_MINUTE}
-                              />
-                            )}
-
-                            {layoutDaySlots(daySlots).map(({ slot, startMin, endMin, isOvernight, column, columnCount }) => {
-                              // Với học viên, hai lớp của chính mình trùng giờ luôn là vấn đề cần xử lý
-                              const hasConflict = columnCount > 1;
-                              const isBooking = slot.source === 'booking';
-                              const meetingLink = slot.meetingLink;
-                              const topPx = minuteToTopPx(startMin);
-                              const rawHeightPx = minuteToTopPx(endMin) - topPx;
-                              // CTA điểm danh chỉ có ý nghĩa với buổi hôm nay.
-                              const checkin = slot.date === todayStr || sessionState?.todaySessions.some((s) => s.id === slot.id) ? checkinState(slot) : null;
-                              const heightPx = Math.max(rawHeightPx - 2, 32);
-                              const widthPct = 100 / columnCount;
-
-                              return (
-                                <div
-                                  key={slot.id}
-                                  className={cn(
-                                    'absolute rounded-field border border-primary/30 bg-card p-2 shadow-soft hover:shadow-pop transition overflow-y-auto flex flex-col justify-between',
-                                    hasConflict && 'ring-2 ring-warning border-warning'
-                                  )}
-                                  style={{
-                                    top: `${topPx}px`,
-                                    height: `${heightPx}px`,
-                                    left: `calc(${column * widthPct}% + 4px)`,
-                                    width: `calc(${widthPct}% - 8px)`,
-                                  }}
-                                >
-                                  <div>
-                                    <div className="flex items-center justify-between gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => setSelectedClassForModal({ classId: slot.classId, slot })}
-                                        className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-pill bg-primary-soft text-primary-ink truncate max-w-[80px] hover:bg-primary hover:text-white transition cursor-pointer"
-                                        title="Bấm để xem thông tin lớp"
-                                      >
-                                        {slot.shiftId ? 'Ca ' + slot.shiftId : 'Chi tiết'}
-                                      </button>
-                                      {isOvernight && (
-                                        <Badge tone="warning" className="text-[9px] px-1 py-0">
-                                          qua đêm
-                                        </Badge>
-                                      )}
-                                      {isBooking && (
-                                        <Badge tone="primary" className="text-[9px] px-1 py-0">
-                                          Lịch lẻ
-                                        </Badge>
-                                      )}
-                                      {hasConflict && (
-                                        <Badge tone="warning" className="text-[9px] px-1 py-0">
-                                          Trùng giờ
-                                        </Badge>
-                                      )}
-                                    </div>
-                                    <div className="text-[11px] font-mono font-bold text-primary tabular mt-1">
-                                      {slot.startTime} – {slot.endTime}
-                                    </div>
-                                    <div
-                                      onClick={() => setSelectedClassForModal({ classId: slot.classId, slot })}
-                                      className="text-[12px] font-bold text-foreground leading-tight mt-0.5 break-words cursor-pointer hover:text-primary hover:underline transition"
-                                      title="Bấm để xem thông tin lớp"
-                                    >
-                                      {slot.className || slot.classId}
-                                    </div>
-                                    {slot.teacherName && <p className="text-[11px] text-muted-foreground">{slot.teacherName}</p>}
-                                  </div>
-
-                                  <div className="shrink-0 space-y-0.5 mt-1 pt-1 border-t border-line/60">
-                                    {meetingLink ? (
-                                      <a
-                                        href={meetingLink}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
-                                      >
-                                        <Video size={11} />
-                                        <span>Phòng online</span>
-                                        <ExternalLink size={9} />
-                                      </a>
-                                    ) : (
-                                      <div className="text-[10px] text-muted-foreground italic">
-                                        Trực tiếp
-                                      </div>
-                                    )}
-                                  </div>
-                                    <div className="shrink-0 flex flex-col gap-1 pt-1.5 mt-1 border-t border-line/40">
-                                      {checkin && (
-                                        checkin.type === 'open' ? (
-                                          <button
-                                            onClick={() => handleCheckin(slot)}
-                                            disabled={checking === slot.id}
-                                            className="inline-flex w-full items-center justify-center gap-1 rounded-pill bg-primary px-2 py-1 text-[10px] font-bold text-white hover:bg-primary-ink disabled:opacity-60 transition"
-                                          >
-                                            <CheckCircle2 size={11} />
-                                            {checking === slot.id ? 'Đang lưu…' : 'Điểm danh'}
-                                          </button>
-                                        ) : checkin.type === 'done' ? (
-                                          <div className="inline-flex w-full items-center justify-center gap-1 rounded-pill bg-success-soft px-2 py-1 text-[10px] font-bold text-foreground">
-                                            <CheckCircle2 size={11} className="text-success" />
-                                            {checkin.status}
-                                            {checkin.time ? ` ${checkin.time}` : ''}
-                                          </div>
-                                        ) : (
-                                          <div
-                                            title={checkin.reason}
-                                            className="inline-flex w-full items-center justify-center gap-1 rounded-pill border border-line bg-muted/40 px-2 py-1 text-[10px] font-semibold text-muted-foreground"
-                                          >
-                                            <Clock size={11} />
-                                            <span className="truncate">{checkin.reason}</span>
-                                          </div>
-                                        )
-                                      )}
-                                      {isBooking ? (
-                                        (() => {
-                                          const started =
-                                            slot.date < todayStr ||
-                                            (slot.date === todayStr &&
-                                              timeToMinutes(nowTimeStr) >= timeToMinutes(slot.startTime));
-                                          return (
-                                            <button
-                                              onClick={() => cancelBooking(slot)}
-                                              disabled={started || cancelingBookingId === slot.id}
-                                              title={started ? 'Buổi đã bắt đầu, không huỷ được nữa' : undefined}
-                                              className="inline-flex w-full flex-nowrap whitespace-nowrap items-center justify-center gap-1 rounded-pill border border-line px-2 py-0.5 text-[10px] font-semibold text-danger hover:bg-danger hover:text-white disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-danger transition"
-                                            >
-                                              <Trash2 size={11} />
-                                              {cancelingBookingId === slot.id
-                                                ? 'Đang huỷ…'
-                                                : started
-                                                  ? 'Đã bắt đầu'
-                                                  : 'Huỷ buổi'}
-                                            </button>
-                                          );
-                                        })()
-                                      ) : (
-                                        <>
-                                          <button
-                                            onClick={() => openAbsenceModal(slot)}
-                                            className="inline-flex w-full flex-nowrap whitespace-nowrap items-center justify-center gap-1 rounded-pill border border-line px-2 py-0.5 text-[10px] font-semibold text-danger hover:bg-danger hover:text-white transition"
-                                          >
-                                            <CalendarX2 size={11} />
-                                            Xin vắng
-                                          </button>
-                                          <Link
-                                            href="/student/classes"
-                                            className="inline-flex w-full flex-nowrap whitespace-nowrap items-center justify-center gap-1 rounded-pill border border-line px-2 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary-soft transition"
-                                          >
-                                            <ArrowRightLeft size={11} />
-                                            Đổi ca
-                                          </Link>
-                                        </>
-                                      )}
-                                    </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </Card>
+            dayView ? (
+              <DayAgenda dates={weekDates} today={todayStr} selected={selectedDay}
+                chooseDate={selectDate} slots={weekSlots} renderSlot={renderSlot} />
+            ) : (
+              <WeeklyGrid weekDates={weekDates} weekSlots={weekSlots} todayStr={todayStr} renderSlot={renderSlot} />
+            )
           )}
         <Sheet
           isOpen={!!absenceSlot}
@@ -569,11 +327,10 @@ export default function StudentSchedulePage() {
           )}
         </Sheet>
 
-        <QuickClassModal
-          classId={selectedClassForModal?.classId || null}
-          slot={selectedClassForModal?.slot || null}
-          onClose={() => setSelectedClassForModal(null)}
-        />
+        {selectedClassForModal && (
+          <QuickClassModal classId={selectedClassForModal.classId} slot={selectedClassForModal.slot}
+            onClose={() => setSelectedClassForModal(null)} />
+        )}
 
         </main>
       </div>

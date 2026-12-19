@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
 import { useApp } from '@/context/AppContext';
 import { AppNotification } from '@/types/notification';
 import { Bell, CheckCheck, Info, Calendar, CreditCard, AlertTriangle, ExternalLink } from 'lucide-react';
@@ -9,39 +10,19 @@ import { EmptyState } from '@/components/ui/EmptyState';
 
 export const NotificationDropdown: React.FC = () => {
   const { currentUser } = useApp();
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const userId = currentUser?.id;
   const userRole = currentUser?.role;
 
-  // Polling 15s; deps là primitive (id/role) nên AppContext cấp lại object
-  // currentUser (khi /api/users trả về) không tạo thêm request hay timer.
+  const url = userId ? `/api/notifications?userId=${encodeURIComponent(userId)}&role=${userRole}` : null;
+  const { data, refresh } = useLiveQuery(url, signal =>
+    readJson<{ notifications: AppNotification[] }>(url!, signal), 60000);
+  const notifications = data?.notifications || [];
   useEffect(() => {
-    if (!userId) {
-      setNotifications([]);
-      return;
-    }
-
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const res = await fetch(`/api/notifications?userId=${userId}&role=${userRole}`);
-        const data = await res.json();
-        if (!cancelled) setNotifications(data.notifications || []);
-      } catch (e) {
-        console.error(e);
-      }
-    };
-
-    load();
-    const interval = setInterval(load, 15000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [userId, userRole]);
+    if (isOpen) void refresh();
+  }, [isOpen, refresh]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -63,7 +44,7 @@ export const NotificationDropdown: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'MARK_ALL_READ', userId: currentUser.id }),
       });
-      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      void refresh();
     } catch (e) {
       console.error(e);
     }
@@ -76,7 +57,7 @@ export const NotificationDropdown: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'MARK_READ', id }),
       });
-      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+      void refresh();
     } catch (e) {
       console.error(e);
     }

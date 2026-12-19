@@ -1,4 +1,5 @@
-import type { ClassEntity, ClassSection } from '@/types/classroom';
+import type { CatalogClass as ClassEntity } from '@/app/api/student/classes/catalog';
+import type { ClassSection } from '@/types/classroom';
 import type { TimeShift } from '@/types/schedule';
 import { getClassTimeRange } from '@/utils/schedule';
 import { resolveSlotTimeRange } from '@/utils/slotTime';
@@ -47,7 +48,7 @@ export function groupChoices(rows: ReturnType<typeof weeklyRows>, choices: Weekl
 }
 
 export function sectionHours(cls: ClassEntity, section: ClassSection | undefined, shifts: TimeShift[]) {
-  const fallback = getClassTimeRange(cls, shifts);
+  const fallback = getClassTimeRange({ ...cls, shiftId: section?.shiftId ?? cls.shiftId }, shifts);
   return resolveSlotTimeRange({
     sectionStartTime: section?.startTime,
     sectionEndTime: section?.endTime,
