@@ -1,3 +1,5 @@
+import { invalidClassFields, upcomingSlot } from '@/services/ClassEditService';
+import { notifyPortal } from '@/services/LiveUpdates';
 import { NextResponse } from 'next/server';
 import { repo } from '@/repositories';
 import { cachedJson } from '@/lib/cache/referenceCache';
@@ -64,7 +66,14 @@ export async function GET(request: Request) {
     // Đường đọc phổ biến nhất (mọi trang admin): danh sách lớp đầy đủ, ít đổi.
     if (!studentId && !teacherId) {
       const all = await cachedJson('classes', 'all', () => repo.getAllClasses(), (classes) => ({ classes }));
-      if (auth.user.role === 'ADMIN') return all;
+      if (auth.user.role === 'ADMIN') {
+        if (searchParams.get('includeSections') !== 'true') return all;
+        const { classes } = await all.json();
+        const sections = (await repo.getAllClassSections()).map(({
+          id, classId, startTime, endTime, shiftId, scheduleDays, teacherId, isActive,
+        }) => ({ id, classId, startTime, endTime, shiftId, scheduleDays, teacherId, isActive }));
+        return NextResponse.json({ classes, sections }, { headers: { 'Cache-Control': 'private, no-store' } });
+      }
       const { classes } = await all.json();
       return NextResponse.json({
         classes: classes.map((cls: ClassEntity) => view(cls)),
@@ -112,7 +121,7 @@ export async function PUT(request: Request) {
       endTime,
       scheduleDays,
       isRecurring,
-      tuitionFee,
+      status,
       meetingLink,
     } = body;
     const actorId = auth.user.id;
@@ -121,13 +130,14 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: 'Thiếu thông tin classId' }, { status: 400 });
     }
 
-    const cls = await repo.getClassById(classId);
-    if (!cls) {
+    const stored = await repo.getClassById(classId);
+    if (!stored) {
       return NextResponse.json({ error: 'Không tìm thấy lớp học' }, { status: 404 });
     }
 
+    const cls = { ...stored };
     // Giáo viên chỉ được "nhận" lớp cũ chưa có ca học (chưa phân công), và chỉ
-    // gán cho chính mình. Mọi thay đổi khác (tên, học phí, giờ, đổi GV) là quyền
+    // gán cho chính mình. Mọi thay đổi khác (tên, giờ, đổi GV) là quyền
     // quản trị — trước đây teacher/schedule gọi vào đây và luôn nhận 403.
     if (auth.user.role === 'TEACHER') {
       const isUnassigned =
@@ -136,12 +146,11 @@ export async function PUT(request: Request) {
         teacherId === auth.user.id &&
         name === undefined &&
         subject === undefined &&
-        tuitionFee === undefined &&
         shiftId === undefined &&
         startTime === undefined &&
         endTime === undefined &&
         scheduleDays === undefined &&
-        isRecurring === undefined &&
+        isRecurring === undefined && status === undefined &&
         meetingLink === undefined;
       if (!isUnassigned || !onlyClaimsSelf) {
         return NextResponse.json(
@@ -151,8 +160,12 @@ export async function PUT(request: Request) {
       }
     }
 
-    // Form sửa lớp gửi cả giờ và thứ mặc định khi chỉ đổi tên/học phí.
-    // Với lớp có nhiều ca, chỉ trang sửa từng ca mới được thay lịch riêng.
+    const error = invalidClassFields({ ...body, ...(startTime !== undefined || endTime !== undefined
+      ? { startTime: startTime ?? cls.startTime, endTime: endTime ?? cls.endTime } : {}) });
+    if (error || [name, subject, teacherId].some(v => v !== undefined && (typeof v !== 'string' || !v.trim()))) {
+      return NextResponse.json({ error: error || 'Tên, môn học và giảng viên không được để trống.' }, { status: 400 });
+    }
+    const original = { ...cls };
     const sections = await repo.getClassSections(classId);
     const multi = sections.length > 1;
     const oldTeacherId = cls.teacherId;
@@ -160,7 +173,6 @@ export async function PUT(request: Request) {
 
     if (name !== undefined) cls.name = name.trim();
     if (subject !== undefined) cls.subject = subject.trim();
-    if (tuitionFee !== undefined) cls.tuitionFee = Number(tuitionFee);
 
     if (teacherId && teacherId !== oldTeacherId) {
       newTeacher = await repo.getTeacherById(teacherId);
@@ -194,6 +206,7 @@ export async function PUT(request: Request) {
       cls.meetingLink = meetingLink;
     }
 
+    if (status !== undefined) cls.status = status;
     await repo.updateClass(cls);
 
     // 2. Cập nhật danh sách assignedClassIds của giáo viên cũ và mới (nếu đổi GV)
@@ -215,6 +228,7 @@ export async function PUT(request: Request) {
 
     // 3. Đồng bộ ca học (class_sections): đảm bảo bảng ca học có giờ/thứ/GV mới
     // để các màn hình đọc qua ca học (như GET /api/schedule) hiển thị đúng ngay lập tức.
+    const originalSections = sections.map(sec => ({ ...sec }));
     try {
       if (!multi) {
         for (const sec of sections) {
@@ -244,17 +258,20 @@ export async function PUT(request: Request) {
           }
         }
       }
-    } catch (secErr) {
-      console.warn("Lỗi đồng bộ class_sections khi sửa lớp:", secErr);
+    } catch {
+      return NextResponse.json({ error: 'Đã lưu lớp nhưng chưa đồng bộ được ca học. Hãy tải lại lớp và kiểm tra từng ca.' }, { status: 500 });
     }
 
     // 4. Đồng bộ 2 chiều các buổi học tương lai (ScheduleSlot):
     // Sử dụng batch update để tránh lỗi "Too many subrequests" trên Cloudflare Workers.
     const today = getTodayDateStr();
-    const allSlots = await repo.getAllScheduleSlots();
+    const sync = subject !== undefined || meetingLink !== undefined ||
+      (!multi && [teacherId, startTime, endTime, scheduleDays, shiftId].some(v => v !== undefined));
+    const allSlots = sync ? await repo.getScheduleSlotsByClassId(classId) : [];
     const slotsToUpdate: ScheduleSlot[] = [];
     const newScheduleDays = scheduleDays && Array.isArray(scheduleDays) ? scheduleDays.map(Number) : undefined;
-    const daysChanged = !multi && newScheduleDays !== undefined;
+    const daysChanged = !multi && newScheduleDays !== undefined &&
+      [...original.scheduleDays].sort().join() !== [...newScheduleDays].sort().join();
 
     // Tìm thông tin shift nếu shiftId thay đổi mà không có startTime/endTime custom
     let shiftInfo = undefined;
@@ -264,7 +281,7 @@ export async function PUT(request: Request) {
     }
 
     for (const slot of allSlots) {
-      if (slot.classId === classId && slot.date >= today && slot.status !== "Đã hủy") {
+      if (slot.classId === classId && upcomingSlot(slot, today, originalSections.find(sec => sec.id === slot.sectionId), original)) {
         let changed = false;
 
         // Nếu thứ học thay đổi và slot này rơi vào ngày không còn thuộc lịch học mới -> Hủy slot cũ
@@ -306,7 +323,7 @@ export async function PUT(request: Request) {
           }
         }
 
-        if (cls.subject && slot.subject !== cls.subject) {
+        if (subject !== undefined && cls.subject && slot.subject !== cls.subject) {
           slot.subject = cls.subject;
           changed = true;
         }
@@ -327,8 +344,9 @@ export async function PUT(request: Request) {
     }
 
     // 5. Nếu thứ học thay đổi: tự động sinh bổ sung các buổi học tương lai theo thứ mới
+    let generationWarning = '';
     let generatedCount = 0;
-    if (daysChanged && cls.isRecurring !== false) {
+    if (daysChanged && cls.isRecurring !== false && cls.status !== 'Đã kết thúc') {
       try {
         const bulkService = new BulkScheduleService(repo);
         const now = new Date();
@@ -348,11 +366,13 @@ export async function PUT(request: Request) {
           actorId,
         });
         generatedCount = genRes.summary.createdCount;
-      } catch (genErr) {
-        console.warn("Lỗi tự động sinh lịch mới khi đổi thứ học:", genErr);
+        if (genRes.summary.conflictCount) generationWarning = 'Một số buổi trùng lịch nên chưa được tạo.';
+      } catch {
+        generationWarning = 'Đã lưu lớp nhưng chưa tạo đủ buổi mới. Hãy kiểm tra thời khóa biểu.';
       }
     }
 
+    notifyPortal(cls.studentIds, 'schedule');
     const syncedSlotsCount = slotsToUpdate.length + generatedCount;
 
     // 6. Ghi Audit Log
@@ -370,6 +390,7 @@ export async function PUT(request: Request) {
       success: true,
       class: cls,
       syncedSlotsCount,
+      warning: generationWarning,
       message: multi
         ? `Đã cập nhật lớp ${cls.name}. Lịch riêng và giáo viên từng ca được giữ nguyên.`
         : `Đã cập nhật lớp ${cls.name} và đồng bộ ${syncedSlotsCount} ca học tương lai`,
@@ -396,7 +417,6 @@ export async function POST(request: Request) {
       endTime = '20:30',
       scheduleDays = [2, 4, 6],
       isRecurring = true,
-      tuitionFee = 1500000,
       meetingLink = '',
       autoGenerateSchedule = true,
       generateMonths = 3,
@@ -437,7 +457,7 @@ export async function POST(request: Request) {
       endTime: parsedEndTime,
       scheduleDays: Array.isArray(scheduleDays) ? scheduleDays.map(Number) : [2, 4, 6],
       isRecurring: parsedIsRecurring,
-      tuitionFee: Number(tuitionFee) || 0,
+      tuitionFee: 0, // Cột cũ bắt buộc trong DB. Học phí được quản lý theo hóa đơn.
       meetingLink: meetingLink?.trim() || '',
       studentIds: [],
       status: 'Đang mở' as const,

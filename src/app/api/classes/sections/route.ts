@@ -1,3 +1,5 @@
+import { invalidClassFields, upcomingSlot, generateSectionDays } from '@/services/ClassEditService';
+import { notifyPortal } from '@/services/LiveUpdates';
 import { NextResponse } from 'next/server';
 import { repo } from '@/repositories';
 import { ClassSection } from '@/types/classroom';
@@ -127,6 +129,11 @@ export async function POST(request: Request) {
     const cls = await repo.getClassById(classId);
     if (!cls) return NextResponse.json({ error: 'Không tìm thấy lớp học' }, { status: 404 });
 
+    const error = invalidClassFields({ ...body, startTime: startTime || cls.startTime || '18:30', endTime: endTime || cls.endTime || '20:30' });
+    if (error) return NextResponse.json({ error }, { status: 400 });
+    if (teacherId && !await repo.getTeacherById(teacherId)) {
+      return NextResponse.json({ error: 'Không tìm thấy giảng viên.' }, { status: 400 });
+    }
     const existing = await repo.getClassSections(classId);
     const n = existing.length + 1;
     const id = 'SEC_' + classId + '_' + Date.now().toString().slice(-5);
@@ -145,7 +152,10 @@ export async function POST(request: Request) {
       studentIds: [],
     };
     await repo.createClassSection(section);
-    return NextResponse.json({ success: true, section });
+    const generated = body.generateAddedDays === true && cls.status !== 'Đã kết thúc'
+      ? await generateSectionDays(section, section.scheduleDays, auth.user.id) : {};
+    notifyPortal(cls.studentIds, 'schedule');
+    return NextResponse.json({ success: true, section, ...generated });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Lỗi tạo ca học';
     return NextResponse.json({ error: message }, { status: 500 });
@@ -197,28 +207,40 @@ export async function PUT(request: Request) {
       }
     }
 
+    const cls = await repo.getClassById(sec.classId);
+    if (!cls) return NextResponse.json({ error: 'Không tìm thấy lớp học' }, { status: 404 });
+    const error = invalidClassFields({ ...body, startTime: startTime ?? sec.startTime, endTime: endTime ?? sec.endTime });
+    if (error) return NextResponse.json({ error }, { status: 400 });
+    if (teacherId && !await repo.getTeacherById(teacherId)) {
+      return NextResponse.json({ error: 'Không tìm thấy giảng viên.' }, { status: 400 });
+    }
+    const previous = { ...sec };
+    const sectionsOfClass = await repo.getClassSections(sec.classId);
     const oldTeacherId = sec.teacherId;
     const oldScheduleDays = sec.scheduleDays;
-    if (name !== undefined) sec.name = name.trim();
+    if (name !== undefined) sec.name = name.trim() || 'Ca ' + (sectionsOfClass.findIndex(s => s.id === sec.id) + 1);
     if (shiftId !== undefined) sec.shiftId = Number(shiftId);
     if (startTime !== undefined) sec.startTime = startTime;
     if (endTime !== undefined) sec.endTime = endTime;
     if (scheduleDays !== undefined && Array.isArray(scheduleDays)) sec.scheduleDays = scheduleDays.map(Number);
     if (teacherId !== undefined) sec.teacherId = teacherId || undefined;
     if (isActive !== undefined) sec.isActive = Boolean(isActive);
+    if (sec.name === previous.name && /^Ca \d+ \(/.test(sec.name) &&
+        (sec.startTime !== previous.startTime || sec.endTime !== previous.endTime)) {
+      sec.name = sec.name.replace(/( \(\d{2}:\d{2} - \d{2}:\d{2}\))+$/, '') + ' (' + sec.startTime + ' - ' + sec.endTime + ')';
+    }
     await repo.updateClassSection(sec);
 
     // Khi đổi giáo viên của một ca: cập nhật assignedClassIds cho giáo viên cũ/mới
     // (chỉ khi chưa có ca nào khác của lớp đó do giáo viên này phụ trách).
     if (teacherId !== undefined && teacherId !== oldTeacherId) {
-      const sectionsOfClass = await repo.getClassSections(sec.classId);
       if (teacherId && oldTeacherId && oldTeacherId !== teacherId) {
         const oldTeacher = await repo.getTeacherById(oldTeacherId);
         if (oldTeacher && Array.isArray(oldTeacher.assignedClassIds)) {
           const stillTeachingClass = sectionsOfClass.some(
             (s) => s.id !== sec.id && s.teacherId === oldTeacherId && s.isActive !== false
           );
-          if (!stillTeachingClass) {
+          if (!stillTeachingClass && cls.teacherId !== oldTeacherId) {
             oldTeacher.assignedClassIds = oldTeacher.assignedClassIds.filter((cid) => cid !== sec.classId);
             await repo.updateTeacher(oldTeacher);
           }
@@ -238,33 +260,35 @@ export async function PUT(request: Request) {
 
     // Đồng bộ các buổi học tương lai thuộc ca này (theo sectionId) lên thông tin mới.
     let syncedSlotsCount = 0;
-    if (syncFutureSlots) {
+    const changedSchedule = sec.teacherId !== previous.teacherId || sec.startTime !== previous.startTime ||
+      sec.endTime !== previous.endTime || sec.shiftId !== previous.shiftId ||
+      [...sec.scheduleDays].sort().join() !== [...previous.scheduleDays].sort().join();
+    if (syncFutureSlots && changedSchedule) {
       const today = getTodayDateStr();
-      const allSlots = await repo.getAllScheduleSlots();
+      const allSlots = await repo.getScheduleSlotsByClassId(sec.classId);
       const slotsToUpdate: ScheduleSlot[] = [];
       const daysChanged =
         scheduleDays !== undefined &&
         JSON.stringify(scheduleDays.map(Number)) !== JSON.stringify(oldScheduleDays || []);
 
       for (const slot of allSlots) {
-        if (slot.sectionId !== undefined && slot.sectionId !== "" && slot.sectionId !== sec.id) continue;
-        if ((slot.sectionId === undefined || slot.sectionId === "") && slot.classId !== sec.classId) continue;
-        if (slot.date < today || slot.status === "Đã hủy") continue;
+        if (slot.sectionId ? slot.sectionId !== sec.id : sectionsOfClass.length !== 1) continue;
+        if (!upcomingSlot(slot, today, previous, cls)) continue;
 
         let changed = false;
-        if (teacherId !== undefined && slot.teacherId !== teacherId) {
+        if (teacherId !== undefined && teacherId !== previous.teacherId && slot.teacherId !== teacherId) {
           slot.teacherId = teacherId || sec.teacherId || slot.teacherId;
           changed = true;
         }
-        if (startTime !== undefined && slot.startTime !== startTime) {
+        if (startTime !== undefined && startTime !== previous.startTime && slot.startTime !== startTime) {
           slot.startTime = startTime;
           changed = true;
         }
-        if (endTime !== undefined && slot.endTime !== endTime) {
+        if (endTime !== undefined && endTime !== previous.endTime && slot.endTime !== endTime) {
           slot.endTime = endTime;
           changed = true;
         }
-        if (shiftId !== undefined && slot.shiftId !== Number(shiftId)) {
+        if (shiftId !== undefined && Number(shiftId) !== previous.shiftId && slot.shiftId !== Number(shiftId)) {
           slot.shiftId = Number(shiftId);
           changed = true;
         }
@@ -305,7 +329,11 @@ export async function PUT(request: Request) {
       details: `Cập nhật ca ${sec.id} (${sec.name}) lớp ${sec.classId}; đồng bộ ${syncedSlotsCount} buổi học tương lai`,
     });
 
-    return NextResponse.json({ success: true, section: sec, syncedSlotsCount });
+    const added = sec.scheduleDays.filter(d => !oldScheduleDays.includes(d));
+    const generated = auth.user.role === 'ADMIN' && syncFutureSlots && body.generateAddedDays === true && cls.status !== 'Đã kết thúc'
+      ? await generateSectionDays(sec, added, actorId) : {};
+    notifyPortal([...cls.studentIds, ...(sec.studentIds || [])], 'schedule');
+    return NextResponse.json({ success: true, section: sec, syncedSlotsCount, ...generated });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Lỗi cập nhật ca học';
     return NextResponse.json({ error: message }, { status: 500 });

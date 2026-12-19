@@ -87,7 +87,6 @@ export default function AdminClassesPage() {
     endTime: '20:30',
     scheduleDays: [2, 4, 6] as number[],
     isRecurring: true,
-    tuitionFee: 1500000,
     meetingLink: '',
     autoGenerateSchedule: true,
     generateMonths: 3,
@@ -112,6 +111,8 @@ export default function AdminClassesPage() {
   const [classes, setClasses] = useState<ClassEntity[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   // Danh sách khung giờ gợi ý lấy từ hệ thống; nếu chưa tải được thì dùng bộ mặc định.
+  const [cardSections, setCardSections] = useState<ClassSection[]>([]);
+  const [generateAddedDays, setGenerateAddedDays] = useState(false);
   const [shifts, setShifts] = useState<TimeShift[]>(TIME_SHIFTS);
   const [showShiftManager, setShowShiftManager] = useState(false);
   const [shiftDraft, setShiftDraft] = useState<TimeShift[]>([]);
@@ -161,14 +162,17 @@ export default function AdminClassesPage() {
   // Sheet sửa thông tin / thời gian lớp học
   const [editingClass, setEditingClass] = useState<ClassEntity | null>(null);
   const [savingClassEdit, setSavingClassEdit] = useState(false);
+  const [sectionLoad, setSectionLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [editForm, setEditForm] = useState({
+    status: 'Đang mở' as ClassEntity['status'],
+    shiftId: 1,
+    isRecurring: true,
     name: '',
     subject: '',
     teacherId: '',
     startTime: '',
     endTime: '',
     scheduleDays: [] as number[],
-    tuitionFee: 0,
     meetingLink: '',
   });
 
@@ -189,13 +193,15 @@ export default function AdminClassesPage() {
   const loadData = async () => {
     try {
       const [clsRes, tcRes, shiftRes] = await Promise.all([
-        fetch('/api/classes'),
+        fetch('/api/classes?includeSections=true'),
         fetch('/api/teachers'),
         fetch('/api/shifts'),
       ]);
       const clsData = await clsRes.json();
       const tcData = await tcRes.json();
+      if (!clsRes.ok) throw new Error(clsData.error || 'Không tải được lớp học');
       setClasses(clsData.classes || []);
+      setCardSections(clsData.sections ?? []);
       setTeachers(tcData.teachers || []);
       try {
         const shiftData = await shiftRes.json();
@@ -256,7 +262,6 @@ export default function AdminClassesPage() {
           endTime: '20:30',
           scheduleDays: [2, 4, 6],
           isRecurring: true,
-          tuitionFee: 1500000,
           meetingLink: '',
           autoGenerateSchedule: true,
           generateMonths: 3,
@@ -409,7 +414,9 @@ export default function AdminClassesPage() {
   };
 
   /** Mở popup thêm/sửa một ca trong lớp đã chọn. */
+  const sectionClass = editingClass ?? selectedClass;
   const openSectionForm = (sec: ClassSection | null) => {
+    setGenerateAddedDays(false);
     setEditingSection(sec);
     setSectionFormOpen(true);
     if (sec) {
@@ -419,20 +426,16 @@ export default function AdminClassesPage() {
         startTime: sec.startTime || '18:30',
         endTime: sec.endTime || '20:30',
         scheduleDays: sec.scheduleDays && sec.scheduleDays.length > 0 ? [...sec.scheduleDays] : [],
-        teacherId: sec.teacherId || '',
+        teacherId: sec.teacherId || sectionClass?.teacherId || '',
       });
     } else {
       setSectionForm({
         name: '',
-        shiftId: newClassFormData.shiftId,
-        startTime: newClassFormData.startTime,
-        endTime: newClassFormData.endTime,
-        scheduleDays: newClassFormData.scheduleDays.length > 0
-          ? [...newClassFormData.scheduleDays]
-          : (selectedClass?.scheduleDays || []).length > 0
-            ? [...(selectedClass?.scheduleDays || [])]
-            : [],
-        teacherId: selectedClass?.teacherId || teachers[0]?.id || '',
+        shiftId: sectionClass?.shiftId || shifts[0]?.id || 1,
+        startTime: sectionClass && getClassTimeRange(sectionClass, shifts).startTime || '18:30',
+        endTime: sectionClass && getClassTimeRange(sectionClass, shifts).endTime || '20:30',
+        scheduleDays: sectionClass?.scheduleDays.length ? [...sectionClass.scheduleDays] : [2, 4, 6],
+        teacherId: sectionClass?.teacherId || teachers[0]?.id || '',
       });
     }
   };
@@ -461,11 +464,15 @@ export default function AdminClassesPage() {
 
   const saveSectionForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedClass) return;
+    if (!sectionClass || sectionFormLoading) return;
+    if (!sectionForm.scheduleDays.length || !sectionForm.teacherId) {
+      toast.error('Vui lòng chọn thứ học và giáo viên.');
+      return;
+    }
     const endMin = timeToMinutes(sectionForm.endTime);
     const startMin = timeToMinutes(sectionForm.startTime);
-    if (endMin <= startMin) {
-      toast.error('Giờ kết thúc phải sau giờ bắt đầu.');
+    if (endMin === startMin) {
+      toast.error('Giờ bắt đầu và kết thúc phải khác nhau.');
       return;
     }
     setSectionFormLoading(true);
@@ -476,13 +483,15 @@ export default function AdminClassesPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             sectionId: editingSection.id,
-            name: sectionForm.name,
-            shiftId: sectionForm.shiftId,
+            name: sectionForm.name.trim(),
+            shiftId: shifts.find(shift => shift.startTime === sectionForm.startTime &&
+              shift.endTime === sectionForm.endTime)?.id ?? sectionForm.shiftId,
             startTime: sectionForm.startTime,
             endTime: sectionForm.endTime,
             scheduleDays: sectionForm.scheduleDays,
             teacherId: sectionForm.teacherId,
             syncFutureSlots: true,
+            generateAddedDays,
           }),
         });
         const data = await res.json();
@@ -493,6 +502,9 @@ export default function AdminClassesPage() {
         toast.success(data.syncedSlotsCount > 0
           ? `Đã cập nhật ca và đồng bộ ${data.syncedSlotsCount} buổi tương lai`
           : 'Đã cập nhật ca học');
+        if (data.warning) toast.info(data.warning);
+        if (data.generatedCount) toast.success('Đã tạo thêm ' + data.generatedCount + ' buổi.');
+        setCardSections(prev => [...prev.filter(s => s.id !== data.section.id), data.section]);
         setSections((prev) =>
           prev.map((sec) =>
             sec.id === editingSection.id
@@ -513,9 +525,11 @@ export default function AdminClassesPage() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            classId: selectedClass.id,
+            classId: sectionClass.id,
+            generateAddedDays,
             name: sectionForm.name || undefined,
-            shiftId: sectionForm.shiftId,
+            shiftId: shifts.find(shift => shift.startTime === sectionForm.startTime &&
+              shift.endTime === sectionForm.endTime)?.id ?? sectionForm.shiftId,
             startTime: sectionForm.startTime,
             endTime: sectionForm.endTime,
             scheduleDays: sectionForm.scheduleDays,
@@ -528,6 +542,9 @@ export default function AdminClassesPage() {
           return;
         }
         toast.success('Đã thêm ca học mới');
+        if (data.warning) toast.info(data.warning);
+        if (data.generatedCount) toast.success('Đã tạo thêm ' + data.generatedCount + ' buổi.');
+        setCardSections(prev => [...prev.filter(s => s.id !== data.section.id), data.section]);
         setSections((prev) => [...prev, { ...data.section, studentIds: [] }]);
         setSelectedSectionId(data.section.id);
         setEnrolledStudents([]);
@@ -554,6 +571,7 @@ export default function AdminClassesPage() {
         return;
       }
       toast.success(data.message || 'Đã xóa ca học và hủy các buổi tương lai');
+      setCardSections(prev => prev.filter(s => s.id !== sec.id));
       const remaining = sections.filter((s) => s.id !== sec.id);
       setSections(remaining);
       if (selectedSectionId === sec.id) {
@@ -632,59 +650,71 @@ export default function AdminClassesPage() {
   };
 
   const openClassEditModal = (cls: ClassEntity) => {
+    setSectionLoad('loading');
+    setSections([]);
     setEditingClass(cls);
     setEditForm({
-      name: cls.name || '',
-      subject: cls.subject || '',
-      teacherId: cls.teacherId || '',
-      startTime: cls.startTime || '',
-      endTime: cls.endTime || '',
-      scheduleDays: cls.scheduleDays && cls.scheduleDays.length > 0 ? [...cls.scheduleDays] : [],
-      tuitionFee: cls.tuitionFee || 0,
+      name: cls.name, subject: cls.subject, teacherId: cls.teacherId || '',
+      status: cls.status, isRecurring: cls.isRecurring !== false, shiftId: cls.shiftId || 1,
+      startTime: getClassTimeRange(cls, shifts).startTime,
+      endTime: getClassTimeRange(cls, shifts).endTime,
+      scheduleDays: [...cls.scheduleDays],
       meetingLink: cls.meetingLink || '',
     });
   };
 
+  useEffect(() => {
+    if (!editingClass) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetch('/api/classes/sections?classId=' + encodeURIComponent(editingClass.id), { signal, cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (!Array.isArray(data.sections)) throw new Error();
+        if (!signal.aborted) {
+          setSections(data.sections);
+          setSectionLoad('ready');
+        }
+      }).catch(() => { if (!signal.aborted) setSectionLoad('error'); });
+    return () => controller.abort();
+  }, [editingClass]);
+
   const handleSaveClassEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingClass) return;
+    if (!editingClass || savingClassEdit || sectionLoad !== 'ready') return;
+    const original = {
+      ...editingClass, ...getClassTimeRange(editingClass, shifts),
+      meetingLink: editingClass.meetingLink || '', isRecurring: editingClass.isRecurring !== false,
+      shiftId: editingClass.shiftId || 1,
+    };
+    const changes = Object.fromEntries(Object.entries(editForm).filter(([key, value]) => {
+      if (sections.length && ['scheduleDays', 'shiftId', 'startTime', 'endTime'].includes(key)) return false;
+      return JSON.stringify(original[key as keyof typeof editForm]) !== JSON.stringify(value);
+    }));
+    if (changes.startTime || changes.endTime) {
+      const match = shifts.find(shift => shift.startTime === editForm.startTime && shift.endTime === editForm.endTime);
+      if (match) changes.shiftId = match.id;
+    }
+    if (!Object.keys(changes).length) {
+      setEditingClass(null);
+      return;
+    }
     setSavingClassEdit(true);
     try {
       const res = await fetch('/api/classes', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          classId: editingClass.id,
-          name: editForm.name,
-          subject: editForm.subject,
-          teacherId: editForm.teacherId,
-          startTime: editForm.startTime,
-          endTime: editForm.endTime,
-          scheduleDays: editForm.scheduleDays,
-          tuitionFee: Number(editForm.tuitionFee) || 0,
-          meetingLink: editForm.meetingLink,
-        }),
+        body: JSON.stringify({ classId: editingClass.id, ...changes }),
       });
       const data = await res.json();
       if (res.ok) {
         toast.success(data.message || 'Đã cập nhật thông tin lớp học');
-        setClasses((prev) =>
-          prev.map((c) =>
-            c.id === editingClass.id
-              ? {
-                  ...c,
-                  name: editForm.name,
-                  subject: editForm.subject,
-                  teacherId: editForm.teacherId,
-                  startTime: editForm.startTime,
-                  endTime: editForm.endTime,
-                  scheduleDays: editForm.scheduleDays,
-                  tuitionFee: Number(editForm.tuitionFee) || 0,
-                  meetingLink: editForm.meetingLink,
-                }
-              : c
-          )
-        );
+        if (data.warning) toast.info(data.warning);
+        setClasses(prev => prev.map(c => c.id === editingClass.id ? data.class : c));
+        if (changes.teacherId && sections.length === 1) {
+          setCardSections(prev => prev.map(sec => sec.classId === editingClass.id ? { ...sec, teacherId: data.class.teacherId } : sec));
+        }
         setEditingClass(null);
       } else {
         toast.error(data.error || 'Cập nhật lớp học thất bại');
@@ -949,7 +979,8 @@ export default function AdminClassesPage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {paginatedClasses.map((cls) => {
-                // Giờ riêng của lớp là nguồn chính; khung giờ gợi ý chỉ dùng khi lớp chưa đặt giờ.
+                const active = cardSections.filter(sec => sec.classId === cls.id && sec.isActive)
+                  .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
                 const { startTime: classStartTime, endTime: classEndTime } = getClassTimeRange(cls, shifts);
                 const isRecurringClass = cls.isRecurring !== false;
 
@@ -987,7 +1018,7 @@ export default function AdminClassesPage() {
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
-                          <Badge tone="success">{cls.status || 'Đang mở'}</Badge>
+                          <Badge tone={cls.status === 'Đã kết thúc' ? 'neutral' : cls.status === 'Sắp khai giảng' ? 'info' : 'success'}>{cls.status || 'Đang mở'}</Badge>
                           <Button
                             size="icon"
                             variant="ghost"
@@ -1003,15 +1034,20 @@ export default function AdminClassesPage() {
                         </div>
                       </div>
 
-                      {/* Khung giờ & thứ học */}
-                      <div className="bg-muted p-2.5 rounded-field border border-line flex items-center justify-between text-xs">
-                        <span className="font-bold font-mono text-foreground flex items-center gap-1.5">
-                          <Clock size={13} className="text-muted-foreground" />
-                          {classStartTime} – {classEndTime}
-                        </span>
-                        <span className="font-medium text-foreground bg-card px-2 py-0.5 rounded-pill border border-line">
-                          {formatScheduleDays(cls.scheduleDays)}
-                        </span>
+                      <div className="bg-muted p-2.5 rounded-field border border-line text-xs divide-y divide-line">
+                        {(active.length ? active : [cls]).map(item => {
+                          const range = getClassTimeRange(item, shifts);
+                          return (
+                            <div key={item.id} className="flex flex-wrap items-center justify-between gap-1 py-1">
+                              <span className="font-bold font-mono flex items-center gap-1.5">
+                                <Clock size={13} /> {range.startTime || classStartTime} – {range.endTime || classEndTime}
+                              </span>
+                              <span>{formatScheduleDays(item.scheduleDays)}</span>
+                              {item.teacherId && item.teacherId !== cls.teacherId &&
+                                <span className="w-full text-muted-foreground">{teacherMap[item.teacherId] || item.teacherId}</span>}
+                            </div>
+                          );
+                        })}
                       </div>
 
                       {/* Chi tiết phụ: Giảng viên, Sĩ số, Discord */}
@@ -1684,7 +1720,7 @@ export default function AdminClassesPage() {
 
         {/* Sheet Quản Lý Học Viên Trong Lớp */}
         <Sheet
-          isOpen={!!selectedClass}
+          isOpen={!!selectedClass && !sectionFormOpen}
           onClose={() => setSelectedClass(null)}
           title="Quản lý học viên"
           description={
@@ -1944,26 +1980,26 @@ export default function AdminClassesPage() {
         {/* Sheet Thêm / Sửa Ca Học Của Lớp */}
         <Sheet
           isOpen={sectionFormOpen}
-          onClose={() => setSectionFormOpen(false)}
+          onClose={() => { if (!sectionFormLoading) setSectionFormOpen(false); }}
           title={editingSection ? 'Sửa ca học' : 'Thêm ca học cho lớp'}
-          description={selectedClass ? selectedClass.name + ' (' + selectedClass.id + ')' : undefined}
+          description={sectionClass?.name}
           size="md"
           footer={
             <div className="flex items-center justify-end gap-2 w-full">
-              <Button variant="secondary" onClick={() => setSectionFormOpen(false)}>
+              <Button disabled={sectionFormLoading} variant="secondary" onClick={() => setSectionFormOpen(false)}>
                 Hủy
               </Button>
               <Button
                 variant="primary"
                 loading={sectionFormLoading}
-                onClick={saveSectionForm}
+                type="submit" form="section-editor"
               >
                 {editingSection ? 'Lưu ca học' : 'Thêm ca học'}
               </Button>
             </div>
           }
         >
-          <form onSubmit={saveSectionForm} className="space-y-4">
+          <form id="section-editor" onSubmit={saveSectionForm} className="space-y-4">
             <Field label="Tên ca (tùy chọn)">
               <Input
                 placeholder="Ví dụ: Ca sáng, Ca tối..."
@@ -1977,7 +2013,6 @@ export default function AdminClassesPage() {
               <div className="flex flex-wrap gap-2">
                 {shifts.map((shift) => {
                   const isActive =
-                    Number(sectionForm.shiftId) === shift.id ||
                     (sectionForm.startTime === shift.startTime && sectionForm.endTime === shift.endTime);
                   return (
                     <button
@@ -2051,6 +2086,7 @@ export default function AdminClassesPage() {
                   value={sectionForm.teacherId}
                   onChange={(e) => setSectionForm((prev) => ({ ...prev, teacherId: e.target.value }))}
                 >
+                  <option value="">Chọn giảng viên</option>
                   {teachers.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.id} - {t.name}
@@ -2061,15 +2097,23 @@ export default function AdminClassesPage() {
             </div>
 
             <p className="text-xs text-muted-foreground">
-              Đổi giáo viên hoặc thời gian của ca sẽ tự đồng bộ cho các buổi học tương lai thuộc ca này.
+              Thay đổi chỉ áp dụng cho các buổi sắp tới của ca này. Bỏ một thứ sẽ hủy các buổi chưa diễn ra vào thứ đó.
+            </p>
+            {sectionClass?.status !== 'Đã kết thúc' && sectionForm.scheduleDays.some(d => !editingSection?.scheduleDays.includes(d)) &&
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" checked={generateAddedDays} onChange={e => setGenerateAddedDays(e.target.checked)} />
+                Tạo lịch cho các thứ mới thêm trong 90 ngày tới, từ ngày mai
+              </label>}
+            <p className="text-xs text-muted-foreground">
+              Lưu ca sẽ có hiệu lực ngay, kể cả khi bạn hủy sửa thông tin chung.
             </p>
           </form>
         </Sheet>
 
         {/* Sheet Sửa Thông Tin / Thời Gian Lớp Học */}
         <Sheet
-          isOpen={!!editingClass}
-          onClose={() => setEditingClass(null)}
+          isOpen={!!editingClass && !sectionFormOpen}
+          onClose={() => { if (!savingClassEdit) setEditingClass(null); }}
           title="Sửa thông tin lớp học"
           description={
             editingClass
@@ -2079,20 +2123,20 @@ export default function AdminClassesPage() {
           size="lg"
           footer={
             <div className="flex items-center justify-end gap-2 w-full">
-              <Button variant="secondary" onClick={() => setEditingClass(null)}>
+              <Button disabled={savingClassEdit} variant="secondary" onClick={() => setEditingClass(null)}>
                 Hủy
               </Button>
               <Button
                 variant="primary"
                 loading={savingClassEdit}
-                onClick={handleSaveClassEdit}
+                type="submit" form="class-editor" disabled={sectionLoad !== 'ready'}
               >
                 Lưu thay đổi
               </Button>
             </div>
           }
         >
-          <form onSubmit={handleSaveClassEdit} className="space-y-4">
+          <form id="class-editor" onSubmit={handleSaveClassEdit} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label="Tên lớp học" required>
                 <Input
@@ -2117,6 +2161,7 @@ export default function AdminClassesPage() {
                   value={editForm.teacherId}
                   onChange={(e) => setEditForm({ ...editForm, teacherId: e.target.value })}
                 >
+                  <option value="">Chọn giảng viên</option>
                   {teachers.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.id} - {t.name} ({t.specialty})
@@ -2124,9 +2169,49 @@ export default function AdminClassesPage() {
                   ))}
                 </Select>
               </Field>
+              <Field label="Trạng thái lớp">
+                <Select value={editForm.status} onChange={e => setEditForm({ ...editForm, status: e.target.value as ClassEntity['status'] })}>
+                  {(['Đang mở', 'Sắp khai giảng', 'Đã kết thúc'] as const).map(status => <option key={status}>{status}</option>)}
+                </Select>
+              </Field>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={editForm.isRecurring}
+                  onChange={e => setEditForm({ ...editForm, isRecurring: e.target.checked })} />
+                Lớp học định kỳ
+              </label>
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {editForm.status === 'Đã kết thúc' && <p className="text-sm text-danger">Lớp kết thúc sẽ ẩn khỏi thời khóa biểu học viên. Lịch sử điểm danh vẫn được giữ.</p>}
+            <div className="space-y-3 rounded-card border border-line p-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-bold text-sm">Ca học của lớp</h3>
+                {sectionLoad === 'ready' && (sections.length > 0 || !editingClass?.studentIds.length) &&
+                  <Button size="sm" variant="secondary" onClick={() => openSectionForm(null)}>+ Thêm ca</Button>}
+              </div>
+              {sectionLoad === 'loading' && <p role="status">Đang tải ca học…</p>}
+              {sectionLoad === 'error' && <p role="alert">Không tải được danh sách ca. Hãy đóng và mở lại lớp.</p>}
+              {sectionLoad === 'ready' && !sections.length && !!editingClass?.studentIds.length &&
+                <p className="text-xs text-muted-foreground">Lớp đang dùng lịch chung. Quản lý ca và phân học viên trong mục Học viên của lớp.</p>}
+              {sections.map(sec => (
+                <div key={sec.id} className="flex items-center justify-between gap-2 border-t border-line pt-3 text-sm">
+                  <div className="min-w-0 break-words">
+                    <p className="font-semibold">{sec.name || sec.id}{!sec.isActive && ' · Ngừng mở'}</p>
+                    <p>{formatScheduleDays(sec.scheduleDays)} · {sec.startTime} – {sec.endTime}</p>
+                    <p className="text-xs text-muted-foreground">{teachers.find(t => t.id === sec.teacherId)?.name || sec.teacherId || 'Chưa phân công'} · {sec.studentIds?.length ?? 0} học viên</p>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={() => openSectionForm(sec)}>Sửa ca</Button>
+                </div>
+              ))}
+              {sections.length > 0 && <p className="text-xs text-muted-foreground">Mỗi ca được lưu riêng. {sections.length === 1 ? 'Đổi giảng viên phụ trách lớp cũng đổi giáo viên của ca này.' : 'Đổi giảng viên phụ trách lớp vẫn giữ giáo viên từng ca.'}</p>}
+            </div>
+            {sectionLoad === 'ready' && !sections.length && <>
+            <div className="flex flex-wrap gap-2">
+              {shifts.map(shift => <Button key={shift.id} size="sm"
+                variant={editForm.startTime === shift.startTime && editForm.endTime === shift.endTime ? 'primary' : 'secondary'}
+                onClick={() => setEditForm({ ...editForm, shiftId: shift.id, startTime: shift.startTime, endTime: shift.endTime })}>
+                {shift.startTime} – {shift.endTime}
+              </Button>)}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
               <Field label="Giờ bắt đầu" required>
                 <Input
                   type="time"
@@ -2145,16 +2230,7 @@ export default function AdminClassesPage() {
                   className="font-mono font-bold"
                 />
               </Field>
-              <Field label="Học phí (VND)">
-                <Input
-                  type="number"
-                  value={editForm.tuitionFee}
-                  onChange={(e) =>
-                    setEditForm({ ...editForm, tuitionFee: Number(e.target.value) || 0 })
-                  }
-                  className="font-mono font-bold"
-                />
-              </Field>
+
             </div>
 
             <div className="space-y-1.5">
@@ -2193,6 +2269,7 @@ export default function AdminClassesPage() {
               </div>
             </div>
 
+            </>}
             <Field label="Liên kết phòng học trực tuyến (Discord / Meet)">
               <Input
                 type="url"
@@ -2203,7 +2280,7 @@ export default function AdminClassesPage() {
             </Field>
 
             <p className="text-xs text-muted-foreground">
-              Hệ thống sẽ cập nhật thông tin lớp và đồng bộ khung giờ cho các ca học trong tương lai.
+              Thay đổi môn học hoặc liên kết chỉ đồng bộ tới các buổi chưa diễn ra.
             </p>
           </form>
         </Sheet>
