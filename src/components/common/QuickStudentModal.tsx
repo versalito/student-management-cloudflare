@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Phone, ExternalLink, Copy, Check, CalendarDays, GraduationCap } from 'lucide-react';
+import { blockLabel, schoolLabel } from '@/lib/universities';
 import { Student } from '@/types/student';
 import { Sheet } from '@/components/ui/Sheet';
 import { Button } from '@/components/ui/Button';
@@ -25,12 +26,10 @@ interface QuickStudentModalProps {
    return age;
  }
 
- function resolveSchool(student: Student): string {
-   if (student.targetUniversity === 'KHAC') {
-     return student.customUniversity || 'Trường khác';
-   }
-   return student.targetUniversity || 'Chưa cập nhật';
- }
+function resolveSchool(student: Student): string {
+  const name = schoolLabel(student.targetUniversity, student.customUniversity);
+  return student.examBlock ? `${name} • ${blockLabel(student.examBlock)}` : name;
+}
 
 export function QuickStudentModal({ studentId, onClose }: QuickStudentModalProps) {
   const [student, setStudent] = useState<Student | null>(null);

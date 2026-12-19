@@ -11,7 +11,7 @@ export interface StudentLite {
 
 export type StudentStatus = 'Đang học' | 'Tạm dừng' | 'Đã nghỉ học' | 'Bảo lưu' | 'Đã tốt nghiệp';
 
-export type ExamBlock = 'KHOI_V' | 'KHOI_H';
+export type ExamBlock = `KHOI_${string}`;
 
 export interface Student {
   id: string; // ST001..ST400, 26xxx
@@ -30,9 +30,9 @@ export interface Student {
   // Trường chuyên biệt luyện thi Kiến trúc & Mỹ thuật (Mr. Thuyết)
   homeTown?: string;               // Quê quán
   gradeLevel?: string;             // Lớp mấy: Lớp 10, Lớp 11, Lớp 12, Thí sinh tự do...
-  targetUniversity?: string;        // HAU, HUCE, MTCN, NUAE, HNUE, VNUFA, HOU, VNU-SIS, KHAC
+  targetUniversity?: string;        // Mã trong universities.ts hoặc KHAC
   customUniversity?: string;       // Tên trường tự do nếu chọn KHAC
-  examBlock?: ExamBlock;           // Khối V hoặc Khối H (Tất cả các trường đều có)
+  examBlock?: ExamBlock;           // Khối hoặc tổ hợp, ví dụ KHOI_V, KHOI_H01
   studyGoal?: string;              // Mục đích học: Thi ĐH, Năng khiếu...
   facebookUrl?: string;            // Link Facebook
   otherNotes?: string;             // Trường thông tin khác (Ghi chú tự do của học viên)

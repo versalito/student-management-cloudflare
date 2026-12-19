@@ -91,6 +91,7 @@ Bảng dưới là nguồn sự thật cho phạm vi tính năng. Khi thêm tín
 |---|-----------|--------------|------------|-----------|
 | 1 | Tài khoản & phân quyền | admin, teacher, student, parent | profiles, roles | TODO |
 | 2 | Hồ sơ học sinh | admin, teacher | students, guardians | TODO |
+| 2a | Phân loại theo trường mục tiêu, khối thi và tổ hợp | admin, student, teacher | students | done |
 | 3 | Lớp học & ca học (class_sections) | admin, teacher, student | classes, class_sections, class_section_students | done |
 | 4 | Giáo viên & phân công theo ca | admin, teacher | teachers, assignments, class_sections.teacher_id | done |
 | 5 | Môn học & thời khóa biểu | admin, teacher | subjects, timetable | TODO |

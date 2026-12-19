@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { StudyTargetFields } from '@/components/common/StudyTargetFields';
+import { blockLabel, schoolLabel } from '@/lib/universities';
 import { Header } from '@/components/common/Header';
 import { RoleGuard } from '@/components/common/RoleGuard';
 import { Student } from '@/types/student';
@@ -52,22 +54,6 @@ const STUDENT_STATUSES: Student['status'][] = [
   'Đã tốt nghiệp',
 ];
 
-const TARGET_UNI_FILTERS = [
-  { id: 'ALL', label: 'Tất cả trường & khối' },
-  { id: 'HAU_V', label: 'Đại học Kiến trúc Hà Nội (HAU) – Khối V' },
-  { id: 'HAU_H', label: 'Đại học Kiến trúc Hà Nội (HAU) – Khối H' },
-  { id: 'HUCE_V', label: 'Đại học Xây dựng Hà Nội (HUCE) – Khối V' },
-  { id: 'HUCE_H', label: 'Đại học Xây dựng Hà Nội (HUCE) – Khối H' },
-  { id: 'MTCN_V', label: 'Đại học Mỹ thuật Công nghiệp (MTCN) – Khối V' },
-  { id: 'MTCN_H', label: 'Đại học Mỹ thuật Công nghiệp (MTCN) – Khối H' },
-  { id: 'NUAE', label: 'Đại học Sư phạm Nghệ thuật Trung ương (NUAE)' },
-  { id: 'HNUE', label: 'Đại học Sư phạm Hà Nội (HNUE)' },
-  { id: 'VNUFA', label: 'Đại học Mỹ thuật Việt Nam (VNUFA)' },
-  { id: 'HOU', label: 'Đại học Mở Hà Nội (HOU)' },
-  { id: 'VNU-SIS', label: 'Trường Khoa học liên ngành và Nghệ thuật (VNU-SIS)' },
-  { id: 'KHAC', label: 'Trường khác' },
-];
-
 function getStatusTone(
   status: Student['status']
 ): 'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info' {
@@ -98,7 +84,10 @@ export default function AdminStudentsPage() {
 
   const [students, setStudents] = useState<Student[]>([]);
   const [statusTab, setStatusTab] = useState<Student['status'] | 'ALL'>('Đang học');
-  const [targetUniFilter, setTargetUniFilter] = useState<string>('ALL');
+  const [school, setSchool] = useState('ALL');
+  const [block, setBlock] = useState('');
+  const targetUniFilter = block ? school + '_' + block.replace(/^KHOI_/, '') : school;
+  const latestRequest = useRef(0);
   const [editingSessionStudent, setEditingSessionStudent] = useState<Student | null>(null);
   const [editSessionInput, setEditSessionInput] = useState<number>(12);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState<boolean>(false);
@@ -106,7 +95,6 @@ export default function AdminStudentsPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [quickStudentId, setQuickStudentId] = useState<string | null>(null);
@@ -154,7 +142,7 @@ export default function AdminStudentsPage() {
     gradeLevel: 'Lớp 12',
     targetUniversity: 'HAU',
     customUniversity: '',
-    examBlock: 'KHOI_V' as 'KHOI_V' | 'KHOI_H',
+    examBlock: 'KHOI_V',
     studyGoal: 'Thi Đại Học',
     facebookUrl: '',
     otherNotes: '',
@@ -169,6 +157,7 @@ export default function AdminStudentsPage() {
     status = statusTab,
     uni = targetUniFilter
   ) => {
+    const request = ++latestRequest.current;
     setLoading(true);
     try {
       const [stRes, clsRes] = await Promise.all([
@@ -180,14 +169,18 @@ export default function AdminStudentsPage() {
       ]);
       const stData = await stRes.json();
       const clsData = await clsRes.json();
+      if (request !== latestRequest.current) return;
+      if (!stRes.ok) throw new Error(stData.error || 'Không thể tải danh sách học viên');
       setStudents(stData.students || []);
-      setTotalPages(stData.totalPages || 1);
       setTotal(stData.total || 0);
       setClasses(clsData.classes || []);
-    } catch (e: any) {
-      toast.error(e?.message || 'Không thể tải danh sách học viên');
+    } catch (e) {
+      if (request !== latestRequest.current) return;
+      setStudents([]);
+      setTotal(0);
+      toast.error(e instanceof Error ? e.message : 'Không thể tải danh sách học viên');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   };
 
@@ -320,6 +313,10 @@ export default function AdminStudentsPage() {
       toast.error('Vui lòng nhập họ và tên học viên');
       return;
     }
+    if (newStudentData.targetUniversity === 'KHAC' && !newStudentData.customUniversity.trim()) {
+      toast.error('Vui lòng nhập tên trường khác');
+      return;
+    }
     setAddLoading(true);
     try {
       const res = await fetch('/api/students', {
@@ -336,7 +333,7 @@ export default function AdminStudentsPage() {
           homeTown: newStudentData.homeTown,
           gradeLevel: newStudentData.gradeLevel,
           targetUniversity: newStudentData.targetUniversity,
-          customUniversity: newStudentData.customUniversity,
+          customUniversity: newStudentData.targetUniversity === 'KHAC' ? newStudentData.customUniversity.trim() : '',
           examBlock: newStudentData.examBlock,
           studyGoal: newStudentData.studyGoal,
           facebookUrl: newStudentData.facebookUrl,
@@ -497,13 +494,11 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
       header: 'Khối & mục tiêu',
       render: (st) => (
         <div className="flex items-center gap-1.5 flex-wrap">
-          <Badge tone={st.examBlock === 'KHOI_H' ? 'warning' : 'neutral'}>
-            {st.examBlock === 'KHOI_H' ? 'Khối H' : 'Khối V'}
+          <Badge tone={st.examBlock?.replace(/^KHOI_/, '').startsWith('H') ? 'warning' : 'neutral'}>
+            {blockLabel(st.examBlock)}
           </Badge>
           <span className="text-xs font-semibold text-foreground">
-            {st.targetUniversity === 'KHAC'
-              ? st.customUniversity || 'Trường khác'
-              : st.targetUniversity || '—'}
+            {schoolLabel(st.targetUniversity, st.customUniversity)}
           </span>
         </div>
       ),
@@ -651,25 +646,32 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {TARGET_UNI_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => {
-                    setTargetUniFilter(f.id);
-                    setPage(1);
-                  }}
-                  className={`max-w-full px-3 py-1.5 min-h-8 rounded-pill text-[12px] font-semibold transition-all cursor-pointer border ${
-                    targetUniFilter === f.id
-                      ? 'bg-primary text-white border-primary shadow-primary'
-                      : 'bg-card text-muted-foreground border-line hover:text-foreground hover:bg-muted'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+            <StudyTargetFields
+              filter
+              university={school}
+              block={block}
+              onUniversityChange={value => {
+                setSchool(value);
+                setPage(1);
+              }}
+              onBlockChange={value => {
+                setBlock(value);
+                setPage(1);
+              }}
+            />
+            {(school !== 'ALL' || block) && (
+              <button
+                type="button"
+                className="text-xs font-semibold text-primary hover:underline"
+                onClick={() => {
+                  setSchool('ALL');
+                  setBlock('');
+                  setPage(1);
+                }}
+              >
+                Xóa lọc trường và khối
+              </button>
+            )}
           </Card>
 
           {/* Thanh công cụ tìm kiếm và các nút thêm */}
@@ -759,7 +761,7 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
                     <div>
                       <span className="text-muted-foreground block text-[11px]">Khối & Trường</span>
                       <span className="font-medium text-foreground">
-                        {st.examBlock === 'KHOI_H' ? 'Khối H' : 'Khối V'} — {st.targetUniversity || '—'}
+                        {blockLabel(st.examBlock)} — {schoolLabel(st.targetUniversity, st.customUniversity)}
                       </span>
                     </div>
                   </div>
@@ -1101,58 +1103,32 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
               </Field>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field label="Lớp hiện tại" required>
-                <Select
-                  value={newStudentData.gradeLevel}
-                  onChange={(e) => setNewStudentData({ ...newStudentData, gradeLevel: e.target.value })}
-                >
-                  <option value="Lớp 10">Lớp 10</option>
-                  <option value="Lớp 11">Lớp 11</option>
-                  <option value="Lớp 12">Lớp 12 (Thi năm nay)</option>
-                  <option value="Thí sinh tự do">Thí sinh tự do</option>
-                  <option value="Học năng khiếu">Học năng khiếu</option>
-                </Select>
-              </Field>
+            <Field label="Lớp hiện tại" required>
+              <Select
+                value={newStudentData.gradeLevel}
+                onChange={(e) => setNewStudentData({ ...newStudentData, gradeLevel: e.target.value })}
+              >
+                <option value="Lớp 10">Lớp 10</option>
+                <option value="Lớp 11">Lớp 11</option>
+                <option value="Lớp 12">Lớp 12 (Thi năm nay)</option>
+                <option value="Thí sinh tự do">Thí sinh tự do</option>
+                <option value="Học năng khiếu">Học năng khiếu</option>
+              </Select>
+            </Field>
 
-              <Field label="Khối thi" required>
-                <Select
-                  value={newStudentData.examBlock}
-                  onChange={(e) =>
-                    setNewStudentData({
-                      ...newStudentData,
-                      examBlock: e.target.value as 'KHOI_V' | 'KHOI_H',
-                    })
-                  }
-                >
-                  <option value="KHOI_V">Khối V (Vẽ Mỹ thuật)</option>
-                  <option value="KHOI_H">Khối H (Bố cục màu)</option>
-                </Select>
-              </Field>
-
-              <Field label="Trường mục tiêu" required>
-                <Select
-                  value={newStudentData.targetUniversity}
-                  onChange={(e) => setNewStudentData({ ...newStudentData, targetUniversity: e.target.value })}
-                >
-                  <option value="HAU">ĐH Kiến Trúc Hà Nội (HAU)</option>
-                  <option value="HUCE">ĐH Xây Dựng (HUCE)</option>
-                  <option value="MTCN">ĐH Mỹ Thuật Công Nghiệp (MTCN)</option>
-                  <option value="NUAE">ĐH Sư Phạm Nghệ Thuật TW (NUAE)</option>
-                  <option value="HNUE">ĐH Sư Phạm Hà Nội (HNUE)</option>
-                  <option value="VNUFA">ĐH Mỹ Thuật Việt Nam (VNUFA)</option>
-                  <option value="HOU">Viện ĐH Mở Hà Nội (HOU)</option>
-                  <option value="VNU-SIS">ĐHQGHN (VNU-SIS)</option>
-                  <option value="KHAC">Trường khác</option>
-                </Select>
-              </Field>
-            </div>
+            <StudyTargetFields
+              required
+              university={newStudentData.targetUniversity}
+              block={newStudentData.examBlock}
+              onUniversityChange={targetUniversity => setNewStudentData(prev => ({ ...prev, targetUniversity }))}
+              onBlockChange={examBlock => setNewStudentData(prev => ({ ...prev, examBlock }))}
+            />
 
             {newStudentData.targetUniversity === 'KHAC' && (
               <Field label="Tên trường khác" required>
                 <Input
                   required
-                  placeholder="Ví dụ: ĐH Bách Khoa, Du học..."
+                  placeholder="Nhập tên trường mục tiêu"
                   value={newStudentData.customUniversity}
                   onChange={(e) => setNewStudentData({ ...newStudentData, customUniversity: e.target.value })}
                 />

@@ -115,13 +115,13 @@ export class SupabaseStudentRepo {
         q = q.in('id', query.studentIds);
       }
 
-      if (query.uni === 'KHAC') {
+      if (uniFilter?.university === 'KHAC') {
         // "Khác" = chọn trường KHAC hoặc có nhập tên trường tự do.
         q = q.or('target_university.eq.KHAC,custom_university.not.is.null');
       } else if (uniFilter?.university) {
         q = q.eq('target_university', uniFilter.university);
-        if (uniFilter.block) q = q.eq('exam_block', uniFilter.block);
       }
+      if (uniFilter?.blocks) q = q.in('exam_block', uniFilter.blocks);
 
       q = q.order('id', { ascending: true });
 
