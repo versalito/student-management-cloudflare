@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { isStudyTarget } from '@/lib/universities';
 import { repo } from '@/repositories';
 import { StudentService } from '@/services/StudentService';
 import { authenticate, isSelfOrStaff } from '@/lib/auth/session';
@@ -92,6 +93,13 @@ export async function PATCH(
     const student = await repo.getStudentById(studentId);
     if (!student) {
       return NextResponse.json({ error: 'Không tìm thấy học sinh' }, { status: 404 });
+    }
+
+    const school = targetUniversity === undefined ? student.targetUniversity || '' : targetUniversity;
+    const block = examBlock === undefined ? student.examBlock || '' : examBlock;
+    const targetChanged = school !== (student.targetUniversity || '') || block !== (student.examBlock || '');
+    if (targetChanged && !isStudyTarget(school, block)) {
+      return NextResponse.json({ error: 'Vui lòng chọn trường và tổ hợp khối V hoặc H phù hợp.' }, { status: 400 });
     }
 
     const studentService = new StudentService(repo);

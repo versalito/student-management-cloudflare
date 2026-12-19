@@ -1,4 +1,4 @@
-import { combinations, schoolNames } from './universities';
+import { examCodes, regions } from './universities';
 
 export interface UniFilterSubject {
   targetUniversity?: string;
@@ -6,7 +6,7 @@ export interface UniFilterSubject {
   customUniversity?: string;
 }
 
-const filterCodes = new Set(['ALL', 'KHAC', ...schoolNames.keys()]);
+const filterCodes = new Set(['ALL', 'KHAC', ...regions.flatMap(region => region.codes)]);
 
 // Giữ định dạng HAU_V cũ. ALL_H lọc mọi trường, HAU_V01 lọc đúng tổ hợp.
 export function uniFilterToSql(filter: string) {
@@ -14,11 +14,12 @@ export function uniFilterToSql(filter: string) {
   if (!filterCodes.has(school) || extra.length || filter === 'ALL') return null;
   const university = school === 'ALL' ? undefined : school;
   if (block === undefined) return { university, blocks: undefined };
-  if (!/^[A-Z](?:[0-9]{2})?$/.test(block)) return null;
-  const group = block[0];
-  const suffixes = combinations[group];
-  if (!suffixes || (block.length > 1 && !suffixes.includes(block.slice(1)))) return null;
-  const codes = block.length === 1 ? [group, ...suffixes.map(n => group + n)] : [block];
+  if (!/^[VH](?:[0-9]{2})?$/.test(block)) return null;
+  // Lọc theo khối bao gồm cả tổ hợp cũ đã ngừng tuyển.
+  const codes = block.length === 1
+    ? [block, ...Array.from({ length: 14 }, (_, i) => block + String(i).padStart(2, '0'))]
+    : [block];
+  if (block.length > 1 && !examCodes('ALL').includes(block)) return null;
   // Một số hồ sơ cũ lưu V/H trực tiếp thay vì KHOI_V/KHOI_H.
   return { university, blocks: codes.flatMap(code => [code, 'KHOI_' + code]) };
 }
