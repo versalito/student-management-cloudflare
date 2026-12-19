@@ -23,6 +23,8 @@ import {
   enrolledDays, groupChoices, offeredDays, sectionHours, weeklyRows, type WeeklyChoices,
 } from './weeklySchedule';
 import {
+  Check,
+  RotateCcw,
   BookOpen,
   Users,
   UserCheck,
@@ -70,7 +72,7 @@ interface Editor {
 // Ignore attendance counts and other unrelated changes while editing the schedule.
 function scheduleKey(rows: Editor['rows']) {
   return JSON.stringify(rows.map(({ day, saved, ambiguous, options }) => [
-    day, saved, ambiguous, options.map(s => [s.id, s.shiftId, s.startTime, s.endTime]),
+    day, saved, ambiguous, options.map(s => [s.id, s.shiftId, s.startTime, s.endTime, s.teacherId]),
   ]));
 }
 
@@ -126,9 +128,10 @@ export default function StudentClassesPage() {
   };
 
   const selected = editor ? groupChoices(editor.rows, editor.choices) : [];
+  const selectedCount = selected.reduce((count, entry) => count + entry.scheduleDays.length, 0);
   const latest = classes.find(cls => cls.id === editor?.cls.id);
   const stale = editor && (!latest || enrolledIds.has(latest.id) !== editor.editing ||
-    latest.shiftId !== editor.cls.shiftId || latest.startTime !== editor.cls.startTime || latest.endTime !== editor.cls.endTime ||
+    latest.teacherId !== editor.cls.teacherId || latest.shiftId !== editor.cls.shiftId || latest.startTime !== editor.cls.startTime || latest.endTime !== editor.cls.endTime ||
     scheduleKey(weeklyRows(latest, sectionsMap[latest.id], editor.editing)) !== scheduleKey(editor.rows));
   const unresolved = editor?.rows.some(row => row.ambiguous && editor.choices[row.day] === '');
   const unchanged = editor?.editing && editor.rows.every(row => editor.choices[row.day] === row.saved);
@@ -421,50 +424,89 @@ export default function StudentClassesPage() {
           onClose={() => { if (!saving) setEditor(null); }}
           title={editor?.editing ? 'Đổi ca theo ngày' : 'Đăng ký lớp'}
           description={editor?.cls.name}
+          size="lg"
           footer={
-            <>
-              <Button variant="secondary" disabled={saving} onClick={() => setEditor(null)}>Huỷ</Button>
-              <Button loading={saving} disabled={!!checking || !!stale || !selected.length || unchanged || unresolved}
-                onClick={saveEnrollment}>
-                {editor?.editing ? 'Lưu lịch học' : 'Xác nhận đăng ký'}
-              </Button>
-            </>
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              <span aria-live="polite" className="text-sm font-semibold tabular">
+                {selectedCount} buổi/tuần
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" disabled={saving} onClick={() => setEditor(null)}>Huỷ</Button>
+                <Button loading={saving} disabled={!!checking || !!stale || !selected.length || unchanged || unresolved}
+                  onClick={saveEnrollment}>
+                  {editor?.editing ? 'Lưu lịch học' : 'Xác nhận đăng ký'}
+                </Button>
+              </div>
+            </div>
           }
         >
           {stale ? <p role="alert">Lịch lớp đã thay đổi. Vui lòng đóng và mở lại để chọn ca mới.</p> :
             editor && (
-            <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">
-                Chọn một ca cho mỗi ngày bạn muốn học hằng tuần. Chọn “Không học” để bỏ ngày đó.
-              </p>
-              {editor.rows.map(({ day, options, ambiguous }) => {
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-x-3 pb-2">
+                <p className="text-[13px] text-muted-foreground">
+                  Mỗi ngày chọn một ca. Chạm lại để bỏ chọn.
+                </p>
+                <button type="button" disabled={saving || editor.rows.every(row => editor.choices[row.day] === row.saved)}
+                  className="inline-flex min-h-10 items-center gap-1.5 text-xs font-bold text-primary-ink disabled:text-muted-foreground disabled:opacity-60"
+                  onClick={() => setEditor({ ...editor, choices: Object.fromEntries(editor.rows.map(row => [row.day, row.saved])) })}>
+                  <RotateCcw size={13} /> {editor.editing ? 'Khôi phục lịch cũ' : 'Bỏ chọn tất cả'}
+                </button>
+              </div>
+              {editor.rows.map(({ day, options, ambiguous, saved }) => {
                 const choice = editor.choices[day];
-                const section = options.find(s => s.id === choice);
-                const conflict = section && conflictForDay(editor.cls, day, section);
+                const needsChoice = ambiguous && !choice;
+                const skip = ambiguous ? 'none' : '';
+                const choose = (id: string) => setEditor({
+                  ...editor, choices: { ...editor.choices, [day]: id },
+                });
+                const cards = options.map(sec => ({
+                  sec, ...sectionHours(editor.cls, sec, shifts), conflict: conflictForDay(editor.cls, day, sec),
+                })).sort((a, b) => a.startTime.localeCompare(b.startTime));
                 return (
-                  <div key={day}>
-                    <label className="flex items-center gap-3 text-sm">
-                      <span className="font-semibold w-16 shrink-0">{DAY_LABELS[day]}</span>
-                      <select className="flex-1 min-w-0 rounded-field border border-line bg-card px-2 h-11"
-                        disabled={saving} value={choice}
-                        onChange={event => setEditor({
-                          ...editor, choices: { ...editor.choices, [day]: event.target.value },
-                        })}>
-                        {ambiguous && <option value="" disabled>Chọn lại một ca</option>}
-                        <option value={ambiguous ? 'none' : ''}>Không học</option>
-                        {options.map(sec => (
-                          <option key={sec.id} value={sec.id}>
-                            {sectionLabel(editor.cls, sec)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {conflict && (
-                      <p role="status" className="mt-1 text-[13px] text-warning">
-                        Trùng giờ với lớp {conflict.name}.
-                      </p>
-                    )}
-                  </div>
+                  <section key={day} aria-label={DAY_LABELS[day]} className="border-t border-line pb-4">
+                    <div className="flex items-center justify-between gap-2 min-h-11">
+                      <h3 className="text-sm font-bold">{DAY_LABELS[day]}</h3>
+                      {needsChoice ? (
+                        <button className="text-xs font-semibold text-primary-ink min-h-11" disabled={saving}
+                          type="button" onClick={() => choose(skip)}>Không học</button>
+                      ) : !choice || choice === skip ? (
+                        <span className="text-xs text-muted-foreground">Không học</span>
+                      ) : choice !== saved && editor.editing ? (
+                        <span className="text-xs font-semibold text-primary-ink">{saved ? 'Đổi ca' : 'Thêm buổi'}</span>
+                      ) : null}
+                    </div>
+                    {needsChoice && <p role="alert" className="mb-2 text-xs text-warning">Ngày này có nhiều ca đã đăng ký. Hãy chọn lại một ca hoặc chọn “Không học”.</p>}
+                    <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr))]">
+                      {cards.map(({ sec, startTime, endTime, conflict }) => {
+                        const active = choice === sec.id;
+                        const label = sec.name?.replace(/(\s*\(\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}\))+$/, '') || 'Ca học';
+                        const teacher = teacherNames[sec.teacherId || editor.cls.teacherId];
+                        return (
+                          <button type="button" key={sec.id} aria-pressed={active} disabled={saving}
+                            onClick={() => choose(active ? skip : sec.id)}
+                            className={'flex min-w-0 flex-col items-stretch gap-1 rounded-field border p-3 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ' +
+                              (active ? 'border-primary bg-primary-soft text-primary-ink ring-1 ring-primary' :
+                                'border-line bg-card hover:border-primary/60')}>
+                            <span className="flex items-center justify-between gap-1 text-xs font-semibold">
+                              <span className="min-w-0 break-words">{label}</span>
+                              <span aria-hidden className={'flex size-5 shrink-0 items-center justify-center rounded-full border ' +
+                                (active ? 'bg-primary border-primary text-white' : 'border-line bg-muted')}>
+                                {active && <Check size={13} strokeWidth={3} />}
+                              </span>
+                            </span>
+                            <span className="text-[15px] font-extrabold tabular">{startTime} – {endTime}</span>
+                            {endTime < startTime && <span className="text-xs">Kết thúc hôm sau</span>}
+                            <span className="text-xs text-muted-foreground break-words">{teacher || 'Chưa phân công'}</span>
+                            {saved === sec.id && !active && <span className="text-xs font-medium text-primary-ink">Ca đã lưu</span>}
+                            {conflict && <span className="mt-1 flex items-start gap-1 text-xs font-semibold text-amber-800">
+                              <AlertCircle size={14} className="shrink-0" /> Trùng giờ với lớp {conflict.name}
+                            </span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
                 );
               })}
               {!selected.length && editor.editing && (
