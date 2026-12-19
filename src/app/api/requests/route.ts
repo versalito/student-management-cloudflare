@@ -18,7 +18,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Không có quyền xem đơn từ của học viên khác' }, { status: 403 });
   }
 
-  let requests = await repo.getAllRequests();
+  let requests = studentId ? await repo.getRequestsByStudentId(studentId) : await repo.getAllRequests();
 
   // Giáo viên không truyền `teacherId` trước đây nhận TOÀN BỘ đơn của trung tâm
   // (gồm đơn của lớp mình không phụ trách), chỉ khi tự truyền `teacherId` mới
@@ -33,8 +33,6 @@ export async function GET(request: Request) {
     requests = requests.filter((r) => classIds.has(r.classId));
   }
   // Gộp sẵn tên học sinh vào response để portal giáo viên không phải gọi thêm /api/students?limit=all.
-  const allStudents = await repo.getAllStudents();
-  const studentNameMap = new Map(allStudents.map(s => [s.id, s.name]));
   if (studentId) {
     requests = requests.filter(r => r.studentId === studentId);
   }
@@ -51,6 +49,9 @@ export async function GET(request: Request) {
     requests = requests.filter(r => classIds.has(r.classId));
   }
 
+  const students = auth.user.role === 'STUDENT' ? [auth.user] :
+    await repo.getStudentsByIds([...new Set(requests.map(r => r.studentId))]);
+  const studentNameMap = new Map(students.map(s => [s.id, s.name]));
   // Sắp xếp đơn mới nhất lên đầu
   requests.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 

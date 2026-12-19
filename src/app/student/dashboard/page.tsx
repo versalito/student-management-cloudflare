@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
@@ -15,7 +15,7 @@ import { Field, Textarea } from '@/components/ui/Field';
 import { useToast } from '@/components/ui/Toast';
 import { getTodayDateStr } from '@/utils/date';
 import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
-import type { AttendanceRecord } from '@/types/attendance';
+import type { AttendanceTotals } from '@/utils/attendanceTotals';
 import { useStudentCheckin } from '@/hooks/useStudentCheckin';
 import { formatSlotShortLabel } from '@/utils/schedule';
 import {
@@ -51,15 +51,13 @@ function money(v?: number) {
 export default function StudentDashboardPage() {
   const { currentUser, isReady } = useApp();
   const toast = useToast();
-  const [student, setStudent] = useState<any>(null);
-  const { data: history, refresh: refreshHistory } = useLiveQuery(
-    isReady && currentUser?.id || null,
-    (signal) => readJson<{ records: AttendanceRecord[] }>(`/api/attendance?studentId=${currentUser?.id}`, signal)
+  const { data: overview, refresh: refreshOverview, failed: overviewFailed } = useLiveQuery(
+    isReady && currentUser?.id ? '/api/student/overview' : null,
+    signal => readJson<{
+      remaining: number; debt: number; totals: AttendanceTotals; pending: { id: string; type: string }[];
+    }>('/api/student/overview', signal),
+    60000
   );
-  const attendance = history?.records || [];
-  const [finance, setFinance] = useState<any>(null);
-  const [requests, setRequests] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
   const [absenceSlot, setAbsenceSlot] = useState<any | null>(null);
   const [absenceReason, setAbsenceReason] = useState('');
   const [requestSubmitting, setRequestSubmitting] = useState(false);
@@ -77,35 +75,13 @@ export default function StudentDashboardPage() {
   } = useStudentCheckin({ studentId: currentUser?.id });
   const handleCheckin = async (slot: { id: string }) => {
     await submitCheckin(slot);
-    void refreshHistory();
+    void refreshOverview();
   };
 
   // Ngày hôm nay lấy từ server để nhãn ngày không lệch theo đồng hồ máy.
   const todayStr = sessionState?.today || getTodayDateStr();
 
-  useEffect(() => {
-    if (!isReady || !currentUser?.id) return;
-    (async () => {
-      const safe = async (url: string) => {
-        try {
-          const r = await fetch(url);
-          return r.ok ? await r.json() : {};
-        } catch {
-          return {};
-        }
-      };
-      const [st, fi, rq] = await Promise.all([
-        safe(`/api/students?id=${currentUser.id}`),
-        safe(`/api/finance?studentId=${currentUser.id}&summary=true`),
-        safe(`/api/requests?studentId=${currentUser.id}`),
-      ]);
-      setStudent(st.student || null);
-      setFinance(fi || null);
-      setRequests(rq.requests || []);
-      setLoading(false);
-    })();
-  }, [isReady, currentUser]);
-
+  const loading = !sessionState && !syncFailed;
   const todaySlots = sessionState?.todaySessions || [];
   const upcoming = sessionState?.upcoming || [];
 
@@ -136,6 +112,7 @@ export default function StudentDashboardPage() {
       const data = await res.json();
       if (res.ok) {
         toast.success('Đã gửi đơn xin vắng mặt.');
+        void refreshOverview();
         setAbsenceSlot(null);
         setAbsenceReason('');
       } else {
@@ -193,15 +170,11 @@ export default function StudentDashboardPage() {
     }
   };
 
-  const present = attendance.filter((a) => a.status === 'Có mặt').length;
-  const late = attendance.filter((a) => a.status === 'Đi muộn').length;
-  const absent = attendance.filter((a) => a.status.includes('Vắng')).length;
-  const attended = present + late + attendance.filter((a) => a.status === 'Điểm danh bù').length;
-  const rate = attendance.length ? Math.round((attended / attendance.length) * 100) : 100;
-  const remaining = student?.remainingSessions ?? 0;
-  const debt = finance?.totalDebt ?? 0;
-
-  const pendingRequests = requests.filter((r) => r.status === 'CHỜ_DUYỆT');
+  const { attended, late, absent, total } = overview?.totals || { attended: 0, late: 0, absent: 0, total: 0 };
+  const rate = total ? Math.round(attended / total * 100) : 100;
+  const remaining = overview?.remaining ?? 0;
+  const debt = overview?.debt ?? 0;
+  const pendingRequests = overview?.pending || [];
 
   return (
     <RoleGuard allowedRoles={['STUDENT', 'ADMIN']}>
@@ -209,6 +182,7 @@ export default function StudentDashboardPage() {
         <Header title="Trang chủ" subtitle={`Chào ${currentUser?.name || ''}, đây là việc học hôm nay`} />
 
         <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
+          {overviewFailed && <p role="alert">Chưa cập nhật được tổng quan. Hệ thống đang thử lại.</p>}
           {syncFailed && <p role="alert">Chưa cập nhật được ca học. Hệ thống đang thử lại.</p>}
           {/* Ca học hôm nay */}
           <section className="space-y-3">
@@ -307,28 +281,28 @@ export default function StudentDashboardPage() {
           <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <StatCard
               label="Tỉ lệ đi học"
-              value={`${rate}%`}
-              hint={`${attended} buổi có mặt`}
+              value={overview ? `${rate}%` : '—'}
+              hint={overview ? `${attended} buổi có mặt` : ''}
               tone="success"
               icon={<CheckCircle2 size={18} />}
             />
             <StatCard
               label="Buổi đã học"
-              value={attended}
-              hint="Tính khi có mặt hoặc đi muộn"
+              value={overview ? attended : '—'}
+              hint="Có mặt, đi muộn và học bù"
               tone="primary"
               icon={<Sparkles size={18} />}
             />
             <StatCard
               label="Buổi vắng"
-              value={absent}
+              value={overview ? absent : '—'}
               hint={late ? `${late} buổi đi muộn` : 'Không có buổi muộn'}
               tone="warning"
               icon={<Clock size={18} />}
             />
             <StatCard
               label="Buổi còn lại"
-              value={remaining}
+              value={overview ? remaining : '—'}
               hint="Trừ dần khi học xong ca"
               tone="info"
               icon={<CalendarDays size={18} />}
@@ -397,12 +371,12 @@ export default function StudentDashboardPage() {
                   <div className="flex items-baseline justify-between">
                     <span className="text-[13px] text-muted-foreground">Còn phải nộp</span>
                     <span className={`text-lg font-extrabold tabular ${debt > 0 ? 'text-danger' : 'text-success'}`}>
-                      {money(debt)}
+                      {overview ? money(debt) : '—'}
                     </span>
                   </div>
                   <div className="flex items-baseline justify-between">
                     <span className="text-[13px] text-muted-foreground">Buổi còn lại</span>
-                    <span className="text-lg font-extrabold tabular text-foreground">{remaining}</span>
+                    <span className="text-lg font-extrabold tabular text-foreground">{overview ? remaining : '—'}</span>
                   </div>
                   <LinkButton href="/student/tuition" variant="secondary" fullWidth icon={<Receipt size={16} />} className="block">
                     Chọn gói & thanh toán
@@ -420,7 +394,7 @@ export default function StudentDashboardPage() {
                     </Link>
                   }
                 />
-                {pendingRequests.length === 0 ? (
+                {!overview ? <span>—</span> : pendingRequests.length === 0 ? (
                   <p className="text-[13px] text-muted-foreground">
                     Bạn không có yêu cầu vắng mặt/đổi ca nào đang chờ duyệt.
                   </p>

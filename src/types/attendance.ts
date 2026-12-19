@@ -15,3 +15,6 @@ export interface AttendanceRecord {
   updatedBy: string; // GV001 hoặc ADMIN001
   updatedAt: string;
 }
+
+/** settled = RPC đã ghi điểm danh, chốt buổi lẻ và xử lý số buổi học phí. */
+export type StudentCheckinResult = 'duplicate' | 'inserted' | 'settled';

@@ -31,7 +31,7 @@ export function useStudentCheckin({ studentId }: Options) {
   const toast = useToast();
   const [checking, setChecking] = useState<string | null>(null);
   const { data, failed, refresh: refreshSessionState } = useLiveQuery(
-    studentId || null,
+    studentId ? 'session:' + studentId : null,
     (signal) => readJson<StudentSessionState>(
       '/api/student/session-state?studentId=' + encodeURIComponent(studentId || ''), signal
     )

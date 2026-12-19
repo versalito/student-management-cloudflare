@@ -43,7 +43,7 @@ const config: Config = {
       },
       fontFamily: {
         sans: [
-          "'Plus Jakarta Sans'",
+          "'Plus Jakarta Sans Variable'",
           "'Inter'",
           "-apple-system",
           "BlinkMacSystemFont",
@@ -53,7 +53,7 @@ const config: Config = {
           "Arial",
           "sans-serif",
         ],
-        display: ["'Plus Jakarta Sans'", "'Inter'", "sans-serif"],
+        display: ["'Plus Jakarta Sans Variable'", "'Inter'", "sans-serif"],
       },
       borderRadius: {
         field: "14px",

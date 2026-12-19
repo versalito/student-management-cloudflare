@@ -1,3 +1,4 @@
+import { attendanceTotals } from '@/utils/attendanceTotals';
 import { bumpReferenceVersion, REFERENCE_CACHE_SCOPE } from '@/lib/cache/referenceCache';
 import { AppNotification } from '@/types/notification';
 import { IRepository } from './IRepository';
@@ -18,7 +19,7 @@ import { Teacher } from '@/types/teacher';
 import { ClassEntity, ClassSection, EnrollmentUpdate } from '@/types/classroom';
 import { TimeShift, TIME_SHIFTS } from '@/types/schedule';
 import { ScheduleSlot, ClassRequest, StudentSlotSwap } from '@/types/schedule';
-import { AttendanceRecord } from '@/types/attendance';
+import { AttendanceRecord, StudentCheckinResult } from '@/types/attendance';
 import { TuitionInvoice, PayrollRecord } from '@/types/finance';
 import { SessionPackage } from '@/types/package';
 import { DEFAULT_PACKAGES } from './seeds/seedPackages';
@@ -632,6 +633,16 @@ export class LocalRepository implements IRepository {
     return Array.from(this.attendanceRecords.values()).filter(a => a.scheduleSlotId === slotId);
   }
 
+  public async getAttendanceSummary(studentId: string) {
+    return attendanceTotals(await this.getAttendanceByStudentId(studentId));
+  }
+
+  public async getAttendancePage(studentId: string, offset: number, size: number) {
+    return (await this.getAttendanceByStudentId(studentId))
+      .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id))
+      .slice(offset, offset + size);
+  }
+
   public async getAttendanceByStudentId(studentId: string, range?: { from: string; to: string }): Promise<AttendanceRecord[]> {
     return Array.from(this.attendanceRecords.values()).filter((a) =>
       a.studentId === studentId && (!range || (a.date >= range.from && a.date <= range.to))
@@ -650,14 +661,14 @@ export class LocalRepository implements IRepository {
     return Array.from(this.attendanceRecords.values()).filter(a => a.date.startsWith(month));
   }
 
-  public async insertStudentCheckin(record: AttendanceRecord): Promise<boolean> {
+  public async insertStudentCheckin(record: AttendanceRecord): Promise<StudentCheckinResult> {
     for (const other of this.attendanceRecords.values()) {
       if (other.scheduleSlotId === record.scheduleSlotId && other.studentId === record.studentId) {
-        return false;
+        return 'duplicate';
       }
     }
     this.attendanceRecords.set(record.id, { ...record });
-    return true;
+    return 'inserted';
   }
 
   public async saveAttendanceRecord(record: AttendanceRecord): Promise<AttendanceRecord> {

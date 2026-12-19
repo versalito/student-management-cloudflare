@@ -1,6 +1,8 @@
 'use client';
 
 import React from 'react';
+import { usePageState } from '@/hooks/usePageState';
+import type { AttendanceTotals } from '@/utils/attendanceTotals';
 import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
@@ -8,18 +10,18 @@ import { RoleGuard } from '@/components/common/RoleGuard';
 import { AttendanceRecord, AttendanceStatus } from '@/types/attendance';
 import { StatCard } from '@/components/ui/Card';
 import { AttendanceBadge } from '@/components/ui/Badge';
-import { DataTable, Column } from '@/components/ui/DataTable';
+import { DataTable, Column, Pager } from '@/components/ui/DataTable';
 import { CheckCircle2, Clock, FileCheck, UserX, Calendar } from 'lucide-react';
 
 type HistoryRow = AttendanceRecord & { className?: string; startTime?: string; endTime?: string };
 
 export default function StudentAttendancePage() {
   const { currentUser, isReady } = useApp();
-  const url = isReady && currentUser?.id
-    ? '/api/attendance?includePending=true&studentId=' + encodeURIComponent(currentUser.id)
-    : null;
+  const [page, setPage] = usePageState('history.page', 1);
+  const url = isReady && currentUser?.id ? '/api/student/history?page=' + page : null;
   const { data, loading, failed } = useLiveQuery(url, signal =>
-    readJson<{ records: HistoryRow[] }>(url!, signal)
+    readJson<{ records: HistoryRow[]; totals: AttendanceTotals; pageSize: number }>(url!, signal),
+    60000
   );
   const records = [...(data?.records ?? [])].sort((a, b) =>
     b.date.localeCompare(a.date) || (a.startTime || '').localeCompare(b.startTime || '')
@@ -67,10 +69,9 @@ export default function StudentAttendancePage() {
     },
   ];
 
-  const present = records.filter(r => r.status === 'Có mặt').length;
-  const late = records.filter(r => r.status === 'Đi muộn').length;
-  const excused = records.filter(r => r.status === 'Vắng có phép').length;
-  const unexcused = records.filter(r => r.status === 'Vắng không phép').length;
+  const { present, late, excused, unexcused } = data?.totals ?? {
+    present: '—', late: '—', excused: '—', unexcused: '—',
+  };
 
   return (
     <RoleGuard allowedRoles={['STUDENT', 'ADMIN']}>
@@ -121,6 +122,9 @@ export default function StudentAttendancePage() {
             emptyTitle="Chưa có dữ liệu điểm danh"
             emptyDescription="Lịch sử điểm danh các buổi học sẽ hiển thị tại đây."
           />
+          {data && (page > 1 || data.totals.total > data.pageSize) && (
+            <Pager page={page} pageSize={data.pageSize} total={data.totals.total} onPageChange={setPage} />
+          )}
         </main>
       </div>
     </RoleGuard>

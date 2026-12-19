@@ -7,7 +7,7 @@ import { useApp } from '@/context/AppContext';
 import { Compass, X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Avatar } from '@/components/ui/Avatar';
-import { NAV_GROUPS, PORTAL_META, findActiveNav } from './navConfig';
+import { MOBILE_NAV, NAV_GROUPS, PORTAL_META, findActiveNav } from './navConfig';
 
 export const Sidebar: React.FC = () => {
   const pathname = usePathname();
@@ -39,6 +39,7 @@ export const Sidebar: React.FC = () => {
         <div className="h-16 px-4 flex items-center justify-between shrink-0">
           <Link
             href="/"
+            prefetch={false}
             className="flex items-center gap-2.5 min-w-0"
             onClick={() => setIsMobileMenuOpen(false)}
           >
@@ -91,6 +92,7 @@ export const Sidebar: React.FC = () => {
                     <Link
                       key={item.href}
                       href={item.href}
+                      prefetch={MOBILE_NAV[role].some(tab => tab.href === item.href) ? null : false}
                       onClick={() => setIsMobileMenuOpen(false)}
                       aria-current={isActive ? 'page' : undefined}
                       className={cn(

@@ -1,14 +1,17 @@
+import { type AttendanceTotals } from '@/utils/attendanceTotals';
 import { AppNotification } from '@/types/notification';
 import { User } from '@/types/auth';
 import { Student } from '@/types/student';
 import { Teacher } from '@/types/teacher';
 import { ClassEntity, ClassSection, EnrollmentUpdate } from '@/types/classroom';
 import { ScheduleSlot, ClassRequest, TimeShift, StudentSlotSwap } from '@/types/schedule';
-import { AttendanceRecord } from '@/types/attendance';
+import { AttendanceRecord, StudentCheckinResult } from '@/types/attendance';
 import { TuitionInvoice, PayrollRecord } from '@/types/finance';
 import { SessionPackage } from '@/types/package';
 import { AuditLog } from '@/types/audit';
 import { SessionBookingFilter, StudentSessionBooking } from '@/types/booking';
+
+export class ScheduleChangedError extends Error {}
 
 /**
  * Bộ lọc cho truy vấn ca học. Dùng để đẩy điều kiện xuống tầng dữ liệu
@@ -179,10 +182,12 @@ export interface IRepository {
 
   // Attendance
   getAttendanceBySlotId(slotId: string): Promise<AttendanceRecord[]>;
+  getAttendanceSummary(studentId: string): Promise<AttendanceTotals>;
+  getAttendancePage(studentId: string, offset: number, size: number): Promise<AttendanceRecord[]>;
   getAttendanceByStudentId(studentId: string, range?: { from: string; to: string }): Promise<AttendanceRecord[]>;
   getAttendanceByClassId(classId: string): Promise<AttendanceRecord[]>;
-  /** Chỉ thêm lần đầu cho cặp buổi/học viên, trả false khi đã có điểm danh. */
-  insertStudentCheckin(record: AttendanceRecord): Promise<boolean>;
+  /** Chỉ thêm lần đầu cho cặp buổi/học viên, trả duplicate khi đã có điểm danh. */
+  insertStudentCheckin(record: AttendanceRecord): Promise<StudentCheckinResult>;
   saveAttendanceRecord(record: AttendanceRecord): Promise<AttendanceRecord>;
   saveAttendanceBatch(records: AttendanceRecord[]): Promise<AttendanceRecord[]>;
 

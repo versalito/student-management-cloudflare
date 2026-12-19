@@ -86,3 +86,16 @@ describe('Timeline layout: trục giờ co giãn và xếp ca trùng giờ', () 
     assert.ok(laid.every((item) => item.columnCount === 3));
   });
 });
+
+test('student week layout honors dynamic bounds before 06:00 and after 23:00', () => {
+  const slots = [
+    makeSlot({ id: 'early', startTime: '04:30', endTime: '05:30' }),
+    makeSlot({ id: 'late', startTime: '23:15', endTime: '01:00' }),
+  ];
+  const [early, late] = layoutDaySlots(slots, computeTimelineBounds(slots));
+  assert.equal(early.startMin, 270);
+  assert.equal(early.endMin, 330);
+  assert.equal(late.startMin, 1395);
+  assert.equal(late.endMin, 1440);
+  assert.equal(late.isOvernight, true);
+});

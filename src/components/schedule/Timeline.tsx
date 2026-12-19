@@ -31,7 +31,7 @@ export function buildTimelineTicks(): { minutes: number; label: string }[] {
  * - Bắt đầu sớm hơn 06:00 => coi như 06:00.
  * - Kết thúc sau 23:00 (hoặc qua nửa đêm) => kéo tới 23:00 và đánh dấu "qua đêm".
  */
-export function clampSlotToTimeline(slot: ScheduleSlot): {
+export function clampSlotToTimeline(slot: ScheduleSlot, bounds?: TimelineBounds): {
   startMin: number;
   endMin: number;
   isOvernight: boolean;
@@ -39,10 +39,12 @@ export function clampSlotToTimeline(slot: ScheduleSlot): {
   const rawStart = timeToMinutes(slot.startTime || '00:00');
   const rawEnd = timeToMinutes(slot.endTime || '23:59');
 
-  const isOvernight = rawEnd < rawStart || rawEnd > TIMELINE_END_MINUTES;
+  const lower = bounds?.startMinutes ?? TIMELINE_START_MINUTES;
+  const upper = bounds?.endMinutes ?? TIMELINE_END_MINUTES;
+  const isOvernight = rawEnd < rawStart || rawEnd > upper;
 
-  const startMin = Math.max(TIMELINE_START_MINUTES, Math.min(rawStart, TIMELINE_END_MINUTES));
-  const endMin = Math.max(TIMELINE_START_MINUTES, Math.min(rawEnd, TIMELINE_END_MINUTES));
+  const startMin = Math.max(lower, Math.min(rawStart, upper));
+  const endMin = bounds && isOvernight ? upper : Math.max(lower, Math.min(rawEnd, upper));
 
   return { startMin, endMin, isOvernight };
 }
@@ -214,10 +216,10 @@ export interface LaidOutSlot<T extends ScheduleSlot = ScheduleSlot> {
  * Ca không trùng nhau thì chiếm trọn chiều ngang; ca trùng giờ được chia đôi,
  * chia ba... để nhìn là thấy ngay chỗ bị trùng lịch.
  */
-export function layoutDaySlots<T extends ScheduleSlot>(slots: T[]): LaidOutSlot<T>[] {
+export function layoutDaySlots<T extends ScheduleSlot>(slots: T[], bounds?: TimelineBounds): LaidOutSlot<T>[] {
   const items = slots
     .map((slot) => {
-      const { startMin, endMin, isOvernight } = clampSlotToTimeline(slot);
+      const { startMin, endMin, isOvernight } = clampSlotToTimeline(slot, bounds);
       return {
         slot,
         startMin,

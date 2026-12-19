@@ -133,6 +133,7 @@ describe('Lịch cố định theo từng thứ trong một lớp', () => {
 it('Supabase khôi phục ca cũ nếu bước xoá ghi danh lớp thất bại', async () => {
   const writes: unknown[] = [];
   const client = {
+    rpc: () => ({ error: { code: 'PGRST202' } }),
     from(table: string) {
       return {
         delete: () => ({

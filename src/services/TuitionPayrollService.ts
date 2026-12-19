@@ -1,4 +1,5 @@
 import { IRepository } from '@/repositories/IRepository';
+import type { Teacher } from '@/types/teacher';
 import { TuitionInvoice, PayrollRecord } from '@/types/finance';
 
 /** Tháng hiện tại theo giờ Việt Nam, dạng YYYY-MM. */
@@ -15,6 +16,19 @@ export interface FinanceActor {
 }
 
 const SYSTEM_ACTOR: FinanceActor = { id: 'SYSTEM', name: 'Hệ thống', role: 'SYSTEM' };
+
+/** Dùng chung công thức cho tổng quan chỉ đọc và thao tác ghi bảng lương. */
+export function payrollForSessions(teacher: Pick<Teacher, 'ratePerSession' | 'hourlyRate'>, totalSlots: number) {
+  const totalHours = totalSlots * 2;
+  // Chuẩn thực tế Mr. Thuyết: Lương giảng viên tính cố định theo ca dạy (ratePerSession)
+  const sessionRate = teacher.ratePerSession || teacher.hourlyRate || 250000;
+  const grossSalary = totalSlots * sessionRate;
+  // Chỉ thưởng khi thực sự có ca dạy hoàn thành trong tháng.
+  const bonus = totalSlots === 0 ? 0 : totalSlots >= 12 ? 1000000 : 500000;
+  const deduction = 0;
+  const netSalary = grossSalary + bonus - deduction;
+  return { totalSlots, totalHours, grossSalary, bonus, deduction, netSalary };
+}
 
 export class TuitionPayrollService {
   constructor(private repo: IRepository) {}
@@ -54,7 +68,7 @@ export class TuitionPayrollService {
           const allClasses = await this.repo.getAllClasses();
           effectiveClassId = allClasses.length > 0 ? allClasses[0].id : 'CLS01';
         }
-      } catch (e) {
+      } catch {
         effectiveClassId = 'CLS01';
       }
     }
@@ -169,15 +183,8 @@ export class TuitionPayrollService {
       s => s.date.startsWith(month) && s.status === 'Đã hoàn thành'
     );
 
-    const totalSlots = completedSlotsInMonth.length;
-    const totalHours = totalSlots * 2;
-    // Chuẩn thực tế Mr. Thuyết: Lương giảng viên tính cố định theo ca dạy (ratePerSession)
-    const sessionRate = teacher.ratePerSession || teacher.hourlyRate || 250000;
-    const grossSalary = totalSlots * sessionRate;
-    // Chỉ thưởng khi thực sự có ca dạy hoàn thành trong tháng.
-    const bonus = totalSlots === 0 ? 0 : totalSlots >= 12 ? 1000000 : 500000;
-    const deduction = 0;
-    const netSalary = grossSalary + bonus - deduction;
+    const { totalSlots, totalHours, grossSalary, bonus, deduction, netSalary } =
+      payrollForSessions(teacher, completedSlotsInMonth.length);
 
     let existingPayroll = await this.repo.getPayrollByTeacherId(teacherId, month);
     if (!existingPayroll) {

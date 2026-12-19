@@ -1,3 +1,4 @@
+import { notifyPortal } from '@/services/LiveUpdates';
 import { NextResponse } from 'next/server';
 import { loadScheduleView } from '@/services/ScheduleViewService';
 import { repo } from '@/repositories';
@@ -135,6 +136,7 @@ export async function POST(request: Request) {
       details: `Đổi ca nhanh ngày ${date}: ${fromSlotId} -> ${toSlotId}`, 
     });
 
+    notifyPortal([studentId], 'schedule');
     return NextResponse.json({ success: true, swap: saved });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });

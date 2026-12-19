@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
@@ -43,12 +43,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     [remove]
   );
 
-  const api: ToastApi = {
+  const api = useMemo<ToastApi>(() => ({
     show,
     success: (t) => show(t, 'success'),
     error: (t) => show(t, 'error'),
     info: (t) => show(t, 'info'),
-  };
+  }), [show]);
 
   return (
     <ToastContext.Provider value={api}>

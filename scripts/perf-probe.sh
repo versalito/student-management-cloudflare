@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# perf-probe.sh — đo p50/p95 7 endpoint nóng (PERF_OPTIMIZATION_SPEC.md §8)
+# perf-probe.sh — đo p50/p95 các endpoint nóng (PERF_OPTIMIZATION_SPEC.md §8)
 #
 # CÁCH DÙNG:
 #   npm run build && npm start -- -p 3112 &
@@ -47,6 +47,8 @@ ENDPOINTS=(
   "/api/classes"
   "/api/schedule?date=${PROBE_DATE}"
   "/api/attendance?date=${PROBE_DATE}"
+  "/api/attendance/register?date=${PROBE_DATE}"
+  "/api/admin/overview"
   "/api/audit?page=1&limit=25"
   "/api/notifications?userId=ST001&role=STUDENT"
   # Phase 2.1: một request thay cho schedule+teachers+classes+students của calendar.

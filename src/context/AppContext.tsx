@@ -1,15 +1,14 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { resetPortalMemory, clearPageState } from '@/lib/cache/portalMemory';
+import { stopUpdates } from '@/hooks/portalLive';
 import { User } from '@/types/auth';
 
 interface AppContextType {
   currentUser: User | null;
-  availableUsers: User[];
-  setAvailableUsers: (users: User[]) => void;
   isLoading: boolean;
   isReady: boolean;
-  refreshUsers: () => Promise<void>;
   login: (user: User) => void;
   logout: () => void;
   isMobileMenuOpen: boolean;
@@ -30,13 +29,17 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
  */
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUserState] = useState<User | null>(null);
-  const [availableUsers, setAvailableUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isReady, setIsReady] = useState<boolean>(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const currentUserRef = useRef<User | null>(null);
 
   const applyUser = (user: User | null) => {
+    if (!user || currentUserRef.current?.id !== user.id || currentUserRef.current.role !== user.role) {
+      resetPortalMemory();
+      clearPageState();
+      stopUpdates();
+    }
     currentUserRef.current = user;
     setCurrentUserState(user);
   };
@@ -77,28 +80,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const fetchUsers = async () => {
-    // GET /api/users chỉ dành cho ADMIN; vai trò khác gọi sẽ nhận 403.
-    if (currentUserRef.current && currentUserRef.current.role !== 'ADMIN') {
-      setAvailableUsers([]);
-      return;
-    }
-    try {
-      const res = await fetch('/api/users', { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = await res.json();
-        setAvailableUsers(data.users || []);
-      }
-    } catch (err) {
-      console.error('Failed to load users:', err);
-    }
-  };
-
-  useEffect(() => {
-    if (isReady) fetchUsers();
-     
-  }, [isReady, currentUser?.role]);
-
   /** Đăng nhập do server cấp cookie; đây chỉ đồng bộ state để render. */
   const login = (user: User) => {
     applyUser(user);
@@ -111,7 +92,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       console.error('Lỗi khi đăng xuất:', err);
     }
     applyUser(null);
-    setAvailableUsers([]);
     if (typeof window !== 'undefined') window.location.href = '/login';
   };
 
@@ -119,11 +99,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     <AppContext.Provider
       value={{
         currentUser,
-        availableUsers,
-        setAvailableUsers,
         isLoading,
         isReady,
-        refreshUsers: fetchUsers,
         login,
         logout,
         isMobileMenuOpen,

@@ -25,6 +25,10 @@ test('student schedule reads myScheduleDays, ignores inactive sections and respe
   assert.deepEqual(enrolledDays(cls, { ...morning, myScheduleDays: [] }), [2, 4, 8]);
   assert.deepEqual(sectionHours(cls, evening, []), { startTime: '18:00', endTime: '20:00' });
   assert.deepEqual(sectionHours(cls, morning, []), { startTime: '08:00', endTime: '10:00' });
+  const sectionOnly = { ...cls, startTime: undefined, endTime: undefined, shiftId: 1 };
+  assert.deepEqual(sectionHours(sectionOnly, { ...morning, shiftId: 2 }, [
+    { id: 2, name: 'Ca 2', startTime: '10:15', endTime: '12:15' },
+  ]), { startTime: '10:15', endTime: '12:15' });
 });
 
 test('changing one weekday preserves other weekdays, and removing a section omits its payload', () => {

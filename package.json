@@ -18,6 +18,8 @@
     "check:dev-creds": "node scripts/check-no-dev-credentials.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "@supabase/realtime-js": "2.116.0",
     "@supabase/supabase-js": "^2.116.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.453.0",

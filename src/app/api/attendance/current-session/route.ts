@@ -1,4 +1,4 @@
-import { getAttendanceRoster } from '@/services/AttendanceRosterService';
+import { attendanceClassIds, getAttendanceRoster } from '@/services/AttendanceRosterService';
 import { evaluateSlotWindow } from '@/services/StudentSessionService';
 import { getTodayDateStr, getTodayDateStrByDate, daysBetween, getNowTimeStr, timeToMinutes } from '@/utils/date';
 import { NextResponse } from 'next/server';
@@ -6,7 +6,6 @@ import { repo } from '@/repositories';
 import { loadScheduleView } from '@/services/ScheduleViewService';
 import { AttendanceRecord } from '@/types/attendance';
 import { authenticate } from '@/lib/auth/session';
-import { getTeacherClassIds } from '@/lib/auth/studentScope';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,11 +41,11 @@ export async function GET(request: Request) {
 
     const today = getTodayDateStr();
     const yesterday = getTodayDateStrByDate(new Date(Date.parse(today + 'T00:00:00+07:00') - 86400000));
-    const [classes, sections, allowed] = await Promise.all([
+    const [classes, sections] = await Promise.all([
       repo.getAllClasses(),
       repo.getAllClassSections(),
-      isTeacher ? getTeacherClassIds(auth.user.id) : null,
     ]);
+    const allowed = isTeacher ? attendanceClassIds(classes, sections, auth.user.id) : null;
     const openClasses = new Set(classes.filter((cls) => cls.status !== 'Đã kết thúc').map((cls) => cls.id));
     const activeSections = new Set(sections.filter((sec) => sec.isActive !== false).map((sec) => sec.id));
     const { slots } = await loadScheduleView(
@@ -72,15 +71,16 @@ export async function GET(request: Request) {
       });
     }
 
-    const [rosterStudentIds, records, allStudents] = await Promise.all([
-      getAttendanceRoster(activeSlot),
+    const [rosterStudentIds, records] = await Promise.all([
+      getAttendanceRoster(activeSlot, { classes, sections }),
       repo.getAttendanceBySlotId(activeSlot.id),
-      repo.getAllStudents(),
     ]);
     const recordMap = new Map<string, AttendanceRecord>();
     records.forEach(r => recordMap.set(r.studentId, r));
 
-    const studentInfoMap = new Map(allStudents.map((st) => [st.id, st]));
+    const allStudentIds = new Set([...rosterStudentIds, ...recordMap.keys()]);
+    const students = await repo.getStudentsByIds([...allStudentIds]);
+    const studentInfoMap = new Map(students.map((st) => [st.id, st]));
 
     // Thống kê 4 nhóm theo yêu cầu:
     // 1. attended: Tham gia (Đã điểm danh: Có mặt, Đi muộn, Điểm danh bù)
@@ -92,8 +92,6 @@ export async function GET(request: Request) {
     const excusedList: StudentAttendanceDetail[] = [];
     const unexcusedList: StudentAttendanceDetail[] = [];
 
-    const allStudentIds = new Set<string>([...rosterStudentIds]);
-    records.forEach(r => allStudentIds.add(r.studentId));
 
     const totalStudents = allStudentIds.size;
 
