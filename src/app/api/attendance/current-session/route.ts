@@ -1,4 +1,6 @@
-import { getTodayDateStr } from '@/utils/date';
+import { getAttendanceRoster } from '@/services/AttendanceRosterService';
+import { evaluateSlotWindow } from '@/services/StudentSessionService';
+import { getTodayDateStr, getTodayDateStrByDate, daysBetween, getNowTimeStr, timeToMinutes } from '@/utils/date';
 import { NextResponse } from 'next/server';
 import { repo } from '@/repositories';
 import { loadScheduleView } from '@/services/ScheduleViewService';
@@ -38,25 +40,30 @@ export async function GET(request: Request) {
     }
     const teacherId = isTeacher ? auth.user.id : requestedTeacherId || undefined;
 
-    const now = new Date();
-    // Lấy ngày và giờ chuẩn xác theo múi giờ Việt Nam (Asia/Saigon)
     const today = getTodayDateStr();
-    const nowTime = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Saigon',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false
-    }).format(now);
+    const yesterday = getTodayDateStrByDate(new Date(Date.parse(today + 'T00:00:00+07:00') - 86400000));
+    const [classes, sections, allowed] = await Promise.all([
+      repo.getAllClasses(),
+      repo.getAllClassSections(),
+      isTeacher ? getTeacherClassIds(auth.user.id) : null,
+    ]);
+    const openClasses = new Set(classes.filter((cls) => cls.status !== 'Đã kết thúc').map((cls) => cls.id));
+    const activeSections = new Set(sections.filter((sec) => sec.isActive !== false).map((sec) => sec.id));
+    const { slots } = await loadScheduleView(
+      { dateFrom: yesterday, dateTo: today, teacherId },
+      { classes, sections }
+    );
+    // Bảng đang học dùng giờ thật, không cộng thời gian học sinh được vào sớm.
+    const nowMins = timeToMinutes(getNowTimeStr());
+    const activeSlots = slots.filter((slot) =>
+      openClasses.has(slot.classId) &&
+      (!allowed || allowed.has(slot.classId)) &&
+      (!slot.sectionId || activeSections.has(slot.sectionId)) &&
+      evaluateSlotWindow(slot, nowMins, daysBetween(slot.date, today), 0).open
+    );
 
-    // Đọc qua ScheduleViewService để giờ của buổi là giờ thật (ca học → slot → lớp),
-    // giống hệt nút điểm danh của học sinh. Đọc bảng thô sẽ lệch khi slot thiếu giờ.
-    const { slots: daySlots } = await loadScheduleView({ date: today, teacherId: teacherId || undefined });
-    // Chỉ bật "Đang diễn ra" khi giờ hiện tại nằm đúng trong khung giờ học.
-    // Không có nhánh "trả về ca đầu tiên của ngày" nữa: ca chưa/đã kết thúc mà báo
-    // là đang diễn ra sẽ khiến sổ điểm danh trực tiếp hiển thị sai.
-    const activeSlot =
-      daySlots.find((s) => s.startTime <= nowTime && s.endTime >= nowTime && s.status !== 'Đã hủy') || null;
-
+    const requestedSlotId = searchParams.get('slotId');
+    const activeSlot = activeSlots.find((slot) => slot.id === requestedSlotId) ?? activeSlots[0];
     if (!activeSlot) {
       return NextResponse.json({
         success: true,
@@ -65,41 +72,15 @@ export async function GET(request: Request) {
       });
     }
 
-    // Lấy thông tin lớp học & danh sách học sinh của lớp
-    if (isTeacher) {
-      const allowed = await getTeacherClassIds(auth.user.id);
-      if (!allowed.has(activeSlot.classId)) {
-        // Ca đang diễn ra là của giáo viên khác: coi như giáo viên này không có
-        // ca đang dạy, không trả thông tin lớp/học viên.
-        return NextResponse.json({
-          success: true,
-          hasActiveSession: false,
-          message: 'Hiện không có ca học nào đang diễn ra',
-        });
-      }
-    }
-
-    const cls = await repo.getClassById(activeSlot.classId);
-    const rosterStudentIds = cls ? [...cls.studentIds] : [];
-
-    // Học sinh đặt buổi lẻ cho ca này cũng phải hiện trong sổ trực tiếp.
-    const bookings = await repo.getSessionBookings({
-      slotIds: [activeSlot.id],
-      statuses: ['Đã đăng ký', 'Đã học'],
-    });
-    for (const booking of bookings) {
-      if (!rosterStudentIds.includes(booking.studentId)) rosterStudentIds.push(booking.studentId);
-    }
-
-    // Lấy bản ghi điểm danh của slot này
-    const records = await repo.getAttendanceBySlotId(activeSlot.id);
+    const [rosterStudentIds, records, allStudents] = await Promise.all([
+      getAttendanceRoster(activeSlot),
+      repo.getAttendanceBySlotId(activeSlot.id),
+      repo.getAllStudents(),
+    ]);
     const recordMap = new Map<string, AttendanceRecord>();
     records.forEach(r => recordMap.set(r.studentId, r));
 
-    // Lấy toàn bộ danh sách sinh viên để lấy tên và thông tin liên lạc
-    const allStudents = await repo.getAllStudents();
-    const studentInfoMap = new Map<string, any>();
-    allStudents.forEach(st => studentInfoMap.set(st.id, st));
+    const studentInfoMap = new Map(allStudents.map((st) => [st.id, st]));
 
     // Thống kê 4 nhóm theo yêu cầu:
     // 1. attended: Tham gia (Đã điểm danh: Có mặt, Đi muộn, Điểm danh bù)
@@ -149,7 +130,10 @@ export async function GET(request: Request) {
       success: true,
       hasActiveSession: true,
       slot: activeSlot,
-      className: cls?.name || activeSlot.classId,
+      activeSlots: activeSlots.map(({ id, classId, className, shiftId, startTime, endTime, teacherName }) => ({
+        id, classId, className, shiftId, startTime, endTime, teacherName,
+      })),
+      className: activeSlot.className || activeSlot.classId,
       stats: {
         totalStudents,
         attendedCount: attendedList.length,
@@ -165,7 +149,8 @@ export async function GET(request: Request) {
         unexcused: unexcusedList,
       }
     });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Không thể cập nhật điểm danh';
+    return NextResponse.json({ success: false, error: message }, { status: 500 });
   }
 }

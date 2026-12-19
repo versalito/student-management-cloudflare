@@ -1,7 +1,8 @@
 import { repo } from '@/repositories';
 import type { AttendanceRecord } from '@/types/attendance';
 import type { ScheduleSlot } from '@/types/schedule';
-import { getNowTimeStr, getTodayDateStr, timeToMinutes } from '@/utils/date';
+import { evaluateSessionWindow } from '@/services/StudentSessionService';
+import { daysBetween, getNowTimeStr, getTodayDateStr, timeToMinutes } from '@/utils/date';
 import { resolveScheduleSlotTimes } from '@/services/SlotTimeService';
 
 /**
@@ -41,10 +42,9 @@ export async function settleSlotStatusesFromAttendance(
       continue;
     }
 
-    const { endTime } = await resolveScheduleSlotTimes(slot);
-    const endMins = timeToMinutes(endTime);
-    const isOver = slot.date < todayStr || (slot.date === todayStr && nowMins >= endMins);
-    if (!isOver) continue;
+    const { startTime, endTime } = await resolveScheduleSlotTimes(slot);
+    const window = evaluateSessionWindow(startTime, endTime, nowMins, 0, daysBetween(slot.date, todayStr));
+    if (window.status !== 'ended') continue;
 
     const slotRecords = await repo.getAttendanceBySlotId(slotId);
     const hasRealRecord = slotRecords.some((r) => String(r.status) !== 'Chưa điểm danh');

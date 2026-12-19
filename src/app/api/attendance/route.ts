@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
 import { repo } from '@/repositories';
 import { AttendanceRecord, AttendanceStatus } from '@/types/attendance';
-import { getTodayDateStr, getNowTimeStr, timeToMinutes, dateToDayOfWeek, daysBetween } from '@/utils/date';
-import { resolveScheduleSlotTimes } from '@/services/SlotTimeService';
-import { evaluateSessionWindow } from '@/services/StudentSessionService';
+import { getTodayDateStr, getNowTimeStr, timeToMinutes, daysBetween } from '@/utils/date';
+import { loadScheduleView } from '@/services/ScheduleViewService';
+import { getAttendanceRoster } from '@/services/AttendanceRosterService';
+import type { ScheduleSlot } from '@/types/schedule';
+import { evaluateSlotWindow } from '@/services/StudentSessionService';
 import { authenticate, isSelfOrStaff } from '@/lib/auth/session';
 import { getTeacherClassIds, teacherTeachesClass, teacherTeachesStudent } from '@/lib/auth/studentScope';
 import { settleBookingsAttended } from '@/services/BookingService';
@@ -33,10 +35,8 @@ async function deductSessionForAttendance(studentId: string, status: AttendanceS
       availableInvoice.usedSessions = (availableInvoice.usedSessions || 0) + 1;
       await repo.updateTuitionInvoice(availableInvoice);
     }
-  } catch (sessionErr: any) {
-    console.warn(
-      `[attendance] Không thể trừ buổi cho học sinh ${studentId}: ${sessionErr?.message || sessionErr}`
-    );
+  } catch {
+    console.warn('[attendance] Không thể trừ buổi trong gói học.');
   }
 }
 
@@ -90,87 +90,76 @@ export async function GET(request: Request) {
   }
 
   try {
-    return await getAttendance(request);
+    return await getAttendance(request, auth.user.role !== 'TEACHER');
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Lỗi khi tải sổ điểm danh';
     return NextResponse.json({ records: [], error: message }, { status: 500 });
   }
 }
 
-async function getAttendance(request: Request) {
+function pendingRecord(slot: ScheduleSlot, studentId: string) {
+  return {
+    id: `ATT_ROSTER_${slot.id}_${studentId}`,
+    scheduleSlotId: slot.id,
+    studentId,
+    classId: slot.classId,
+    date: slot.date,
+    status: 'Chưa điểm danh' as const,
+    note: 'Học viên trong ca học',
+    method: 'MANUAL' as const,
+    updatedBy: 'SYSTEM',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+async function getAttendance(request: Request, allowStudentHistory: boolean) {
   const { searchParams } = new URL(request.url);
   const slotId = searchParams.get('slotId');
   const studentId = searchParams.get('studentId');
   const classId = searchParams.get('classId');
   const date = searchParams.get('date');
 
-  let records: AttendanceRecord[] = [];
+  let records: (AttendanceRecord | ReturnType<typeof pendingRecord>)[] = [];
 
   if (slotId) {
-    records = await repo.getAttendanceBySlotId(slotId);
-    // Hợp danh sách học viên thuộc CA của buổi học vào sổ điểm danh nếu chưa có bản ghi.
-    const slot = await repo.getScheduleSlotById(slotId);
-    if (slot && slot.classId) {
-       // Ưu tiên danh sách của ca (class_sections); buổi cũ chưa gán ca thì lấy theo lớp.
-       let rosterIds: string[] = [];
-       if (slot.sectionId) {
-         // Ba lượt đọc độc lập: gom thành một `Promise.all` thay vì chờ lần lượt.
-         const [section, daysMap, swapsIn, swapsOut] = await Promise.all([
-           repo.getSectionById(slot.sectionId),
-           repo.getSectionStudentScheduleDays(slot.sectionId),
-           repo.getSlotSwaps({ toSlotId: slotId, status: 'ACTIVE' }),
-           repo.getSlotSwaps({ fromSlotId: slotId, status: 'ACTIVE' }),
-         ]);
-         // Học sinh có chọn "thứ riêng" thì chỉ vào sổ ở đúng thứ đã chọn.
-         const slotDow = dateToDayOfWeek(slot.date);
-         rosterIds = (section?.studentIds || []).filter((stId) => {
-           const days = daysMap[stId] || [];
-           if (days.length === 0) return true;
-           return slotDow !== null && days.includes(slotDow);
-         });
-         // Đổi ca nhanh trong ngày: đổi SANG ca này thì thêm vào sổ, đổi ĐI thì bỏ khỏi sổ.
-         const outSet = new Set(swapsOut.map((sw) => sw.studentId));
-         const seen = new Set(rosterIds);
-         for (const sw of swapsIn) {
-           if (!seen.has(sw.studentId)) rosterIds.push(sw.studentId);
-         }
-         rosterIds = rosterIds.filter((stId) => !outSet.has(stId));
-       } else {
-         const cls = await repo.getClassById(slot.classId);
-         rosterIds = cls?.studentIds || [];
-       }
-      // Học sinh đặt buổi lẻ cũng phải có tên trong sổ của buổi đó.
-      const booked = await repo.getSessionBookings({
-        slotIds: [slotId],
-        statuses: ['Đã đăng ký', 'Đã học'],
-      });
-      for (const booking of booked) {
-        if (!rosterIds.includes(booking.studentId)) rosterIds.push(booking.studentId);
-      }
-
-      if (Array.isArray(rosterIds) && rosterIds.length > 0) {
-        const recordedIds = new Set(records.map(r => r.studentId));
-        for (const stId of rosterIds) {
-          if (!recordedIds.has(stId)) {
-            records.push({
-              id: `ATT_ROSTER_${slotId}_${stId}`,
-              scheduleSlotId: slotId,
-              studentId: stId,
-              classId: slot.classId,
-              date: slot.date,
-              status: 'Chưa điểm danh' as any,
-              note: 'Học viên trong ca học',
-              method: 'MANUAL',
-              updatedBy: 'SYSTEM',
-              updatedAt: new Date().toISOString(),
-            });
-          }
-        }
+    const [stored, slot] = await Promise.all([
+      repo.getAttendanceBySlotId(slotId),
+      repo.getScheduleSlotById(slotId),
+    ]);
+    records = [...stored];
+    if (slot) {
+      const recorded = new Set(stored.map((r) => r.studentId));
+      for (const id of await getAttendanceRoster(slot)) {
+        if (!recorded.has(id)) records.push(pendingRecord(slot, id));
       }
     }
   } else if (classId) {
     records = await repo.getAttendanceByClassId(classId);
   } else if (studentId) {
+    if (allowStudentHistory && searchParams.get('includePending') === 'true') {
+      const today = getTodayDateStr();
+      const [stored, classes] = await Promise.all([
+        repo.getAttendanceByStudentId(studentId),
+        repo.getAllClasses(),
+      ]);
+      const names = new Map(classes.map((cls) => [cls.id, cls.name]));
+      // Chỉ dựng các dòng tạm của hôm nay. Lịch sử không thể suy từ ca hiện tại.
+      const { slots } = !date || date === today
+        ? await loadScheduleView({ studentId, date: today }, { classes })
+        : { slots: [] };
+      const todayById = new Map(slots.map((slot) => [slot.id, slot]));
+      records = stored.filter((r) => !date || r.date === date);
+      const recorded = new Set(records.map((r) => r.scheduleSlotId));
+      for (const slot of slots) {
+        if (!recorded.has(slot.id)) records.push(pendingRecord(slot, studentId));
+      }
+      return NextResponse.json({
+        records: records.map((r) => {
+          const slot = todayById.get(r.scheduleSlotId);
+          return { ...r, className: names.get(r.classId), startTime: slot?.startTime, endTime: slot?.endTime };
+        }),
+      });
+    }
     records = await repo.getAttendanceByStudentId(studentId);
   } else {
     // Không có filter: chỉ đọc sổ điểm danh của hôm nay (1 query theo index `idx_attendance_date`)
@@ -225,70 +214,22 @@ export async function POST(request: Request) {
         );
       }
 
-      // Kiểm tra HS có trong lớp của slot không
-      // Ưu tiên kiểm tra theo ca (class_sections); buổi cũ chưa gắn ca thì theo lớp.
-      // Học sinh đổi ca nhanh SANG ca này (student_slot_swaps) cũng được phép tự điểm danh.
-      let isEnrolled = false;
-      if (slot.sectionId) {
-        const section = await repo.getSectionById(slot.sectionId);
-        isEnrolled = (section?.studentIds || []).includes(studentId);
-      } else {
-        const cls = await repo.getClassById(slot.classId);
-        isEnrolled = cls?.studentIds?.includes(studentId) || false;
-      }
-      if (!isEnrolled) {
-        const swapsIn = await repo.getSlotSwaps({ toSlotId: scheduleSlotId, status: 'ACTIVE' });
-        isEnrolled = swapsIn.some((sw) => sw.studentId === studentId);
-      }
-      if (!isEnrolled) {
-        // Buổi lẻ: học sinh đã đặt buổi này thì được tự điểm danh như học viên của ca.
-        // `Đã học` phải tính là đã đăng ký, nếu không lần điểm danh thứ hai rơi vào
-        // nhánh 403 "không thuộc lớp" thay vì 409 "đã điểm danh rồi".
-        const bookings = await repo.getSessionBookings({
-          studentId,
-          slotId: scheduleSlotId,
-          statuses: ['Đã đăng ký', 'Đã học'],
-        });
-        isEnrolled = bookings.length > 0;
-      }
-      if (!isEnrolled) {
+      // Cùng một lịch với session-state: đúng thứ trong ca, kể cả đổi
+      // một buổi và đặt buổi lẻ. Không truyền classId (chế độ xem ca thay thế).
+      const { slots } = await loadScheduleView({ studentId, date: slot.date });
+      const effective = slots.find((s) => s.id === slot.id);
+      if (!effective || effective.status === 'Đã hủy') {
         return NextResponse.json(
-          { success: false, error: 'Học sinh không thuộc danh sách lớp học của ca này' },
+          { success: false, error: 'Buổi học không thuộc lịch hiện tại của học viên' },
           { status: 403 }
         );
       }
 
-      // So sánh ngày và giờ theo múi giờ Asia/Saigon
       const todayStr = getTodayDateStr();
       const nowTimeStr = getNowTimeStr();
-
-      // Giờ thật lấy theo thứ tự: ca học (class_sections) → slot → lớp, đúng như
-      // ScheduleViewService dùng để tính `canCheckIn`. Đọc thẳng slot.startTime sẽ
-      // lệch với nút trên giao diện khi slot chưa lưu giờ.
-      const effective = await resolveScheduleSlotTimes(slot);
-
       const dayOffset = daysBetween(slot.date, todayStr);
-      const isOvernight = timeToMinutes(effective.startTime) > timeToMinutes(effective.endTime);
-
-      // Ca học chỉ hợp lệ nếu diễn ra hôm nay:
-      // - Cùng ngày bắt đầu ca (dayOffset === 0)
-      // - Hoặc là ca qua đêm bắt đầu từ tối hôm qua (dayOffset === 1 && isOvernight)
-      const isDateValid = dayOffset === 0 || (dayOffset === 1 && isOvernight);
-      if (!isDateValid) {
-        return NextResponse.json(
-          { success: false, error: `Ca học diễn ra vào ngày ${slot.date}, hôm nay là ${todayStr}` },
-          { status: 400 }
-        );
-      }
-
       const nowMins = timeToMinutes(nowTimeStr);
-      const window = evaluateSessionWindow(
-        effective.startTime,
-        effective.endTime,
-        nowMins,
-        undefined,
-        dayOffset
-      );
+      const window = evaluateSlotWindow(effective, nowMins, dayOffset);
 
       if (!window.open) {
         return NextResponse.json(
@@ -298,20 +239,6 @@ export async function POST(request: Request) {
             code: window.status === 'ended' ? 'SESSION_ENDED' : 'SESSION_NOT_OPEN',
           },
           { status: 400 }
-        );
-      }
-
-      // Kiểm tra nếu đã có record cho (studentId, scheduleSlotId)
-      const existingRecords = await repo.getAttendanceBySlotId(scheduleSlotId);
-      const existing = existingRecords.find(r => r.studentId === studentId);
-      if (existing) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: 'Bạn đã được điểm danh trong ca học này rồi, không thể tự điểm danh lại',
-            record: existing,
-          },
-          { status: 409 }
         );
       }
 
@@ -335,7 +262,16 @@ export async function POST(request: Request) {
         updatedAt: new Date().toISOString(),
       };
 
-      const saved = await repo.saveAttendanceRecord(newRecord);
+      const inserted = await repo.insertStudentCheckin(newRecord);
+      if (!inserted) {
+        const existing = (await repo.getAttendanceBySlotId(scheduleSlotId))
+          .find((r) => r.studentId === studentId);
+        return NextResponse.json(
+          { success: false, error: 'Bạn đã được điểm danh trong ca học này rồi', record: existing },
+          { status: 409 }
+        );
+      }
+      const saved = newRecord;
 
       // Buổi lẻ đã dùng thì chốt `Đã học`, không cho huỷ nữa.
       await settleBookingsAttended(repo, [saved]);
@@ -427,7 +363,7 @@ export async function POST(request: Request) {
       await repo.addAuditLog({
         userId: updatedBy,
         userName: updaterName,
-        userRole: userRole as any,
+        userRole,
         action: 'ATTENDANCE_CHECK',
         targetResource: 'ATTENDANCE',
         targetId: body.slotId || 'BATCH',
@@ -435,14 +371,20 @@ export async function POST(request: Request) {
       });
       return NextResponse.json({ success: true, count: saved.length, records: saved });
     } else if (body.record) {
-      const saved = await repo.saveAttendanceRecord({ ...body.record, updatedBy: updatedBy });
+      if (body.record.status === 'Chưa điểm danh') {
+        return NextResponse.json({ success: false, error: 'Chưa chọn trạng thái điểm danh' }, { status: 400 });
+      }
+      const existing = await repo.getAttendanceBySlotId(body.record.scheduleSlotId);
+      const saved = await repo.saveAttendanceRecord({ ...body.record, updatedBy });
       await settleBookingsAttended(repo, [saved]);
       await settleSlotStatusesFromAttendance([saved]);
-      await deductSessionForAttendance(saved.studentId, saved.status);
+      if (!existing.some((r) => r.studentId === saved.studentId)) {
+        await deductSessionForAttendance(saved.studentId, saved.status);
+      }
       await repo.addAuditLog({
         userId: updatedBy,
         userName: updaterName,
-        userRole: userRole as any,
+        userRole,
         action: 'ATTENDANCE_CHECK',
         targetResource: 'ATTENDANCE',
         targetId: saved.scheduleSlotId || saved.id,
@@ -451,7 +393,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, record: saved });
     }
     return NextResponse.json({ success: false, error: 'Dữ liệu không hợp lệ' }, { status: 400 });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Không thể cập nhật điểm danh';
+    return NextResponse.json({ success: false, error: message }, { status: 500 });
   }
 }

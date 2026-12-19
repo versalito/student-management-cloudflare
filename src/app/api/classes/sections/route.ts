@@ -85,12 +85,15 @@ export async function GET(request: Request) {
   }
   if (classIdsParam) {
     const ids = classIdsParam.split(',').map((s) => s.trim()).filter(Boolean);
-    const sectionsByClass: Record<string, ClassSection[]> = {};
-    for (const cid of ids) {
-      const secs = await repo.getClassSections(cid);
-      // Học viên xem ca để chọn/đổi ca: cần biết mình có trong ca không và ca
-      // đông bao nhiêu, không cần mã học viên của cả lớp.
-      sectionsByClass[cid] = secs.map(view);
+    // Một lần đọc cho cả trang, tránh vượt giới hạn subrequest của Worker.
+    const sectionsByClass = Object.fromEntries(ids.map(id => [id, [] as ReturnType<typeof view>[]]));
+    const sections = ids.length === 1
+      ? await repo.getClassSections(ids[0])
+      : await repo.getAllClassSections();
+    for (const section of sections) {
+      if (Object.hasOwn(sectionsByClass, section.classId)) {
+        sectionsByClass[section.classId].push(view(section));
+      }
     }
     return NextResponse.json({ sectionsByClass });
   }

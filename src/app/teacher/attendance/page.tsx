@@ -23,7 +23,10 @@ import {
   useToast,
 } from '@/components/ui';
 import { cn } from '@/lib/cn';
-import { timeToMinutes, minutesTo24h } from '@/utils/date';
+import { getTodayDateStr, getNowTimeStr } from '@/utils/date';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
+import { useAttendanceRegister } from '@/hooks/useAttendanceRegister';
+import type { ScheduleSlotWithClassName } from '@/repositories/IRepository';
 import { formatSlotShortLabel } from '@/utils/schedule';
 import { QuickStudentModal } from '@/components/common/QuickStudentModal';
 import {
@@ -48,116 +51,70 @@ function AttendanceContent() {
   const classIdParam = searchParams.get('classId');
   const toast = useToast();
 
-  const [slots, setSlots] = useState<any[]>([]);
-  const [selectedSlotId, setSelectedSlotId] = useState<string>(slotIdParam || '');
-  const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [students, setStudents] = useState<Record<string, any>>({});
-  const [loading, setLoading] = useState(false);
+  const [date, setDate] = useState('');
+  const [choice, setSelectedSlotId] = useState(slotIdParam || '');
+  const [students, setStudents] = useState<Record<string, { id: string; name: string }>>({});
   const [saving, setSaving] = useState(false);
   const [quickStudentId, setQuickStudentId] = useState<string | null>(null);
 
   // Modal / Sheet điểm danh bù
   const [makeupSheetOpen, setMakeupSheetOpen] = useState(false);
   const [makeupTarget, setMakeupTarget] = useState<{
-    index: number;
+    slotId: string;
     studentId: string;
     name?: string;
   } | null>(null);
   const [makeupOriginalSlotId, setMakeupOriginalSlotId] = useState('');
   const [makeupReason, setMakeupReason] = useState('');
 
-  // Load danh sách ca dạy của GV
+  const scheduleUrl = isReady && currentUser?.id
+    ? '/api/schedule?teacherId=' + encodeURIComponent(currentUser.id)
+    : null;
+  const { data, failed: scheduleFailed, loading: loadingSchedule } = useLiveQuery(
+    scheduleUrl,
+    signal => readJson<{ slots: ScheduleSlotWithClassName[] }>(scheduleUrl!, signal),
+    60000
+  );
+  const available = (data?.slots || []).filter(s => s.status !== 'Đã hủy' && s.status !== 'Đổi lịch');
+  const today = getTodayDateStr();
+  const preferred = available.find(s => s.id === slotIdParam) ||
+    (classIdParam && available.find(s => s.classId === classIdParam && s.date >= today)) || undefined;
+  const selectedDate = date || preferred?.date || today;
+  const slots = available.filter(s => s.date === selectedDate);
+  const selectedSlotId = slots.find(s => s.id === choice)?.id ||
+    (choice === 'ALL' && slots.length > 1 ? 'ALL' : slots.find(s => s.id === preferred?.id)?.id || slots[0]?.id || '');
+  const { records, changes, edit, saved, loading: loadingRecords, failed } = useAttendanceRegister(
+    slots.filter(s => selectedSlotId === 'ALL' || s.id === selectedSlotId).map(s => s.id),
+    row => row
+  );
+  const loading = loadingSchedule || loadingRecords;
+
   useEffect(() => {
     if (!isReady || !currentUser?.id) return;
+    const controller = new AbortController();
+    readJson<{ students: { id: string; name: string }[] }>('/api/students?limit=1000', controller.signal)
+      .then(({ students }) => setStudents(Object.fromEntries(students.map(s => [s.id, s]))))
+      .catch(() => { if (!controller.signal.aborted) toast.error('Không tải được danh sách học viên'); });
+    return () => controller.abort();
+  }, [currentUser?.id, isReady]);
 
-    async function loadTeacherSlots() {
-      try {
-        const res = await fetch(`/api/schedule?teacherId=${currentUser?.id || ''}`);
-        const data = await res.json();
-        const loadedSlots = data.slots || [];
-        setSlots(loadedSlots);
-        if (!selectedSlotId && loadedSlots.length > 0) {
-          // Ưu tiên ca thuộc lớp được chỉ định trên URL (khi bấm từ trang Lớp của tôi).
-          const preferred = classIdParam
-            ? loadedSlots.find((s: any) => s.classId === classIdParam)
-            : null;
-          setSelectedSlotId(preferred ? preferred.id : loadedSlots[0].id);
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    loadTeacherSlots();
-  }, [currentUser, isReady]);
-
-  // Load chi tiết điểm danh của slot đang chọn
-  useEffect(() => {
-    if (!isReady || !currentUser?.id || !selectedSlotId) return;
-
-    async function loadAttendance() {
-      setLoading(true);
-      try {
-        const isAll = selectedSlotId === 'ALL';
-        const targetSlots = isAll ? slots : slots.filter((s) => s.id === selectedSlotId);
-        if (targetSlots.length === 0) {
-          setRecords([]);
-          return;
-        }
-
-        const stRes = await fetch('/api/students?limit=400');
-        const stData = await stRes.json();
-        const stMap: Record<string, any> = {};
-        if (stData.students) {
-          stData.students.forEach((s: any) => {
-            stMap[s.id] = s;
-          });
-        }
-        setStudents(stMap);
-
-        const attResults = await Promise.all(
-          targetSlots.map(async (slot) => {
-            const res = await fetch(`/api/attendance?slotId=${slot.id}`);
-            const data = await res.json();
-            return (data.records || []) as AttendanceRecord[];
-          })
-        );
-
-        setRecords(attResults.flat());
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadAttendance();
-  }, [selectedSlotId, slots, currentUser, isReady]);
-
-  const handleStatusChange = (index: number, newStatus: AttendanceStatus) => {
-    const updated = [...records];
-    updated[index].status = newStatus;
-    const slot = slots.find((s) => s.id === updated[index].scheduleSlotId) || slots.find((s) => s.id === selectedSlotId);
-    if (newStatus === 'Có mặt') {
-      updated[index].checkinTime = slot ? slot.startTime : '08:00';
-    } else if (newStatus === 'Đi muộn') {
-      // Đi muộn: ghi mốc 30 phút sau khi ca bắt đầu, không trùng giờ vào ca.
-      updated[index].checkinTime = slot ? minutesTo24h(timeToMinutes(slot.startTime) + 30) : '08:30';
-    } else {
-      updated[index].checkinTime = undefined;
-    }
-    setRecords(updated);
+  const handleStatusChange = (index: number, status: AttendanceStatus) => {
+    const row = records[index];
+    edit({
+      ...row, status,
+      checkinTime: status === 'Có mặt' || status === 'Đi muộn' ? row.checkinTime || getNowTimeStr() : undefined,
+    });
   };
 
   const handleNoteChange = (index: number, note: string) => {
-    const updated = [...records];
-    updated[index].note = note;
-    setRecords(updated);
+    edit({ ...records[index], note });
   };
 
   const openMakeupSheet = (index: number) => {
     const rec = records[index];
     const st = students[rec.studentId];
     setMakeupTarget({
-      index,
+      slotId: rec.scheduleSlotId,
       studentId: rec.studentId,
       name: st?.name || `Học viên ${rec.studentId}`,
     });
@@ -168,18 +125,17 @@ function AttendanceContent() {
 
   const handleSaveMakeup = () => {
     if (!makeupTarget) return;
-    const updated = [...records];
-    const slot = slots.find((s) => s.id === selectedSlotId);
-    updated[makeupTarget.index] = {
-      ...updated[makeupTarget.index],
+    const row = records.find(r => r.studentId === makeupTarget.studentId && r.scheduleSlotId === makeupTarget.slotId);
+    if (!row) return toast.error('Học viên không còn trong ca này.');
+    edit({
+      ...row,
       status: 'Điểm danh bù',
       originalSlotId: makeupOriginalSlotId,
       makeupReason: makeupReason,
-      checkinTime: slot ? slot.startTime : '08:00',
+      checkinTime: row.checkinTime || getNowTimeStr(),
       updatedBy: currentUser?.id || '',
       updatedAt: new Date().toISOString(),
-    };
-    setRecords(updated);
+    });
     setMakeupSheetOpen(false);
     toast.success(`Đã cập nhật học bù cho học viên ${makeupTarget.studentId}`);
   };
@@ -191,7 +147,7 @@ function AttendanceContent() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          records,
+          records: changes,
           slotId: selectedSlotId === 'ALL' ? undefined : selectedSlotId,
           updatedBy: currentUser?.id || '',
 
@@ -199,6 +155,7 @@ function AttendanceContent() {
         }),
       });
       if (res.ok) {
+        await saved();
         toast.success('Đã lưu sổ điểm danh thành công');
       } else {
         toast.error('Lưu điểm danh không thành công');
@@ -226,7 +183,7 @@ function AttendanceContent() {
       const shortDate = parts.slice(1).join('/');
       return {
         value: s.id,
-        label: `${shortDate} • ${formatSlotShortLabel(s)} (${s.classId})`,
+        label: `${shortDate} • ${formatSlotShortLabel(s)} (${s.className || s.classId})`,
       };
     }),
   ];
@@ -254,7 +211,7 @@ function AttendanceContent() {
               const slot = slots.find((s) => s.id === r.scheduleSlotId);
               return (
                 <div className="text-[12px] min-w-[120px]">
-                  <p className="font-semibold text-foreground truncate">{slot?.subject || r.classId}</p>
+                  <p className="font-semibold text-foreground truncate">{slot?.className || r.classId}</p>
                   <p className="text-[11px] text-muted-foreground tabular">
                     {slot ? formatSlotShortLabel(slot) : r.scheduleSlotId}
                   </p>
@@ -291,6 +248,7 @@ function AttendanceContent() {
       header: 'Trạng thái điểm danh',
       render: (r) => (
         <div className="flex items-center gap-1.5 flex-wrap">
+          {String(r.status) === 'Chưa điểm danh' && <Badge tone="neutral">Chưa điểm danh</Badge>}
           {(
             [
               'Có mặt',
@@ -379,6 +337,10 @@ function AttendanceContent() {
       />
 
       <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
+        <Field label="Ngày học">
+          <Input type="date" value={selectedDate} onChange={e => { setDate(e.target.value); setSelectedSlotId(''); }} />
+        </Field>
+        {(failed || scheduleFailed) && <p role="alert">Chưa cập nhật được sổ điểm danh. Hệ thống đang thử lại.</p>}
         {/* Slot selector */}
         {slots.length > 0 ? (
           <div className="bg-card border border-line rounded-card shadow-card p-4 space-y-3">
@@ -406,7 +368,7 @@ function AttendanceContent() {
             <EmptyState
               icon={<Calendar size={28} />}
               title="Chưa có ca học"
-              description="Bạn chưa có ca học nào được phân công trong hệ thống."
+              description="Bạn chưa có ca dạy vào ngày đã chọn."
             />
           )
         )}
@@ -455,7 +417,7 @@ function AttendanceContent() {
           <div className="flex items-center justify-between">
             <h2 className="text-[15px] font-bold text-foreground">
               Danh sách học viên {currentSlot ? formatSlotShortLabel(currentSlot) : ''}{' '}
-              {currentSlot ? `(${currentSlot.subject} • ${currentSlot.classId})` : ''}
+              {currentSlot ? `(${currentSlot.className || currentSlot.classId})` : ''}
             </h2>
             <Badge tone="neutral" dot>
               {records.length} học viên
@@ -486,6 +448,8 @@ function AttendanceContent() {
                           {student ? student.name : `Học viên ${r.studentId}`}
                         </p>
                         <p className="text-[12px] text-muted-foreground tabular">{r.studentId}</p>
+                        {selectedSlotId === 'ALL' && <p className="text-xs">{slots.find(s => s.id === r.scheduleSlotId)?.className || r.classId} · {slots.find(s => s.id === r.scheduleSlotId)?.startTime}</p>}
+                        {String(r.status) === 'Chưa điểm danh' && <Badge tone="neutral">Chưa điểm danh</Badge>}
                       </div>
                     </div>
                     <Badge
@@ -606,7 +570,7 @@ function AttendanceContent() {
               variant="primary"
               size="md"
               loading={saving}
-              disabled={loading || saving}
+              disabled={loading || saving || !changes.length || failed || scheduleFailed}
               onClick={handleSaveAll}
               icon={<Save size={16} />}
             >

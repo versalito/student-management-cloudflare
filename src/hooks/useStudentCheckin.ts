@@ -2,13 +2,8 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { useToast } from '@/components/ui/Toast';
-import type { AttendanceRecord } from '@/types/attendance';
+import { useLiveQuery, readJson } from './useLiveQuery';
 import type { SessionStateSlot, SessionWindowStatus, StudentSessionState } from '@/types/session';
-
-interface BadgeOverride {
-  status: string;
-  time: string;
-}
 
 export type CheckinState =
   | { type: 'done'; status: string; time: string }
@@ -17,8 +12,6 @@ export type CheckinState =
 
 interface Options {
   studentId?: string;
-  /** Bản ghi điểm danh đã tải (chỉ dùng làm fallback khi session-state chưa tới). */
-  attendance?: AttendanceRecord[];
 }
 
 export function indexSessionState(state: StudentSessionState | null): Record<string, SessionStateSlot> {
@@ -34,32 +27,21 @@ export function indexSessionState(state: StudentSessionState | null): Record<str
  * Trạng thái nút luôn lấy từ `session-state` do server tính (Asia/Saigon),
  * client không tự so đồng hồ máy.
  */
-export function useStudentCheckin({ studentId, attendance = [] }: Options) {
+export function useStudentCheckin({ studentId }: Options) {
   const toast = useToast();
-  const [sessionState, setSessionState] = useState<StudentSessionState | null>(null);
-  const [badges, setBadges] = useState<Record<string, BadgeOverride>>({});
   const [checking, setChecking] = useState<string | null>(null);
-
+  const { data, failed, refresh: refreshSessionState } = useLiveQuery(
+    studentId || null,
+    (signal) => readJson<StudentSessionState>(
+      '/api/student/session-state?studentId=' + encodeURIComponent(studentId || ''), signal
+    )
+  );
+  const sessionState = data ?? null;
   const sessionMap = useMemo(() => indexSessionState(sessionState), [sessionState]);
-
-  const refreshSessionState = useCallback(async () => {
-    if (!studentId) return;
-    try {
-      const r = await fetch(`/api/student/session-state?studentId=${studentId}`);
-      if (r.ok) setSessionState(await r.json());
-    } catch {
-      /* giữ trạng thái cũ, lần điểm danh kế tiếp sẽ đồng bộ lại */
-    }
-  }, [studentId]);
 
   const checkinState = useCallback(
     (slot: { id: string }): CheckinState => {
-      const fresh = badges[slot.id];
-      if (fresh) return { type: 'done', status: fresh.status, time: fresh.time };
-
-      const rec = attendance.find((a) => a.scheduleSlotId === slot.id && a.studentId === studentId);
-      if (rec) return { type: 'done', status: rec.status, time: rec.checkinTime || '' };
-
+      if (failed) return { type: 'closed', reason: 'Đang kết nối lại', window: 'not_open' };
       const srv = sessionMap[slot.id];
       if (srv) {
         if (srv.checkedIn) {
@@ -69,9 +51,9 @@ export function useStudentCheckin({ studentId, attendance = [] }: Options) {
         return { type: 'closed', reason: srv.reason, window: srv.window };
       }
       // Chưa có dữ liệu server cho buổi này: coi như chưa mở, không đoán giờ.
-      return { type: 'closed', reason: 'Chưa tới giờ', window: 'not_open' };
+      return { type: 'closed', reason: sessionState ? 'Ngoài lịch điểm danh' : 'Đang cập nhật', window: 'not_open' };
     },
-    [attendance, badges, sessionMap, studentId]
+    [failed, sessionMap, sessionState]
   );
 
   const handleCheckin = useCallback(
@@ -89,21 +71,13 @@ export function useStudentCheckin({ studentId, attendance = [] }: Options) {
           }),
         });
         const data = await res.json();
+        await refreshSessionState();
         if (res.ok) {
           const rec = data.record;
-          setBadges((p) => ({
-            ...p,
-            [slot.id]: { status: rec?.status || 'Có mặt', time: rec?.checkinTime || '' },
-          }));
           toast.success(
             `Điểm danh xong: ${rec?.status || 'Có mặt'}${rec?.checkinTime ? ' lúc ' + rec.checkinTime : ''}`
           );
-          void refreshSessionState();
         } else if (res.status === 409 && data.record) {
-          setBadges((p) => ({
-            ...p,
-            [slot.id]: { status: data.record.status, time: data.record.checkinTime || '' },
-          }));
           toast.info('Ca này đã được điểm danh rồi.');
         } else {
           toast.error(data.error || 'Điểm danh chưa thành công, bạn thử lại nhé.');
@@ -119,9 +93,8 @@ export function useStudentCheckin({ studentId, attendance = [] }: Options) {
 
   return {
     sessionState,
-    setSessionState,
+    syncFailed: failed,
     sessionMap,
-    badges,
     checking,
     checkinState,
     handleCheckin,

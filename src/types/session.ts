@@ -7,6 +7,10 @@ export interface SessionStateSlot {
   classId: string;
   className?: string;
   sectionId?: string;
+  teacherName?: string;
+  teacherId: string;
+  shiftId: number;
+  source?: 'class' | 'booking';
   date: string;
   startTime: string;
   endTime: string;

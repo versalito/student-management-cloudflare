@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { loadScheduleView } from '@/services/ScheduleViewService';
 import { repo } from '@/repositories';
 import { StudentSlotSwap } from '@/types/schedule';
 import { authenticate, isSelfOrStaff } from '@/lib/auth/session';
@@ -85,25 +86,28 @@ export async function POST(request: Request) {
       );
     }
 
-    // Học sinh phải đang thuộc ca xuất phát.
-    if (fromSlot.sectionId) {
-      const section = await repo.getSectionById(fromSlot.sectionId);
-      if (section && !(section.studentIds || []).includes(studentId)) {
-        return NextResponse.json(
-          { success: false, error: 'Học sinh không thuộc ca xuất phát.' },
-          { status: 403 }
-        );
-      }
+    const [schedule, alternatives, records] = await Promise.all([
+      loadScheduleView({ studentId, date }),
+      loadScheduleView({ studentId, date, classId: fromSlot.classId }),
+      repo.getAttendanceByStudentId(studentId, { from: date, to: date }),
+    ]);
+    if (!schedule.slots.some((s) => s.id === fromSlotId && s.source === 'class')) {
+      return NextResponse.json({ error: 'Bạn không học ca này vào ngày đã chọn.' }, { status: 403 });
+    }
+    if (fromSlot.status !== 'Đã lên lịch' || toSlot.status !== 'Đã lên lịch' ||
+        !alternatives.slots.some((s) => s.id === toSlotId) ||
+        schedule.slots.some((s) => s.id === toSlotId) ||
+        records.some((r) => [fromSlotId, toSlotId].includes(r.scheduleSlotId))) {
+      return NextResponse.json({ error: 'Ca không khả dụng, đã đăng ký hoặc đã điểm danh.' }, { status: 409 });
     }
 
     // Kiểm tra đã có lần đổi ca còn hiệu lực cho ca xuất phát chưa.
     const existing = await repo.getSlotSwaps({
       studentId,
-      fromSlotId,
       date,
       status: 'ACTIVE',
     });
-    if (existing.length > 0) {
+    if (existing.some((s) => [s.fromSlotId, s.toSlotId].some((id) => id === fromSlotId || id === toSlotId))) {
       return NextResponse.json(
         { success: false, error: 'Bạn đã gửi một yêu cầu đổi ca cho buổi học này rồi.' },
         { status: 409 }

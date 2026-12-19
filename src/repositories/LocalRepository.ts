@@ -15,7 +15,7 @@ import { User } from '@/types/auth';
 import { matchesUniFilter } from '@/lib/studentFilters';
 import { Student } from '@/types/student';
 import { Teacher } from '@/types/teacher';
-import { ClassEntity, ClassSection } from '@/types/classroom';
+import { ClassEntity, ClassSection, EnrollmentUpdate } from '@/types/classroom';
 import { TimeShift, TIME_SHIFTS } from '@/types/schedule';
 import { ScheduleSlot, ClassRequest, StudentSlotSwap } from '@/types/schedule';
 import { AttendanceRecord } from '@/types/attendance';
@@ -389,6 +389,27 @@ export class LocalRepository implements IRepository {
     return existed;
   }
 
+  public async saveStudentSchedule(update: EnrollmentUpdate): Promise<void> {
+    const { classId, studentId, previous, desired } = update;
+    const cls = this.classes.get(classId);
+    const student = this.students.get(studentId);
+    if (!cls || !student) throw new Error('Không tìm thấy lớp hoặc học viên');
+    for (const { sectionId, scheduleDays } of desired) {
+      await this.addStudentToSection(sectionId, studentId, scheduleDays);
+    }
+    for (const { sectionId } of previous) {
+      if (!desired.some(s => s.sectionId === sectionId)) {
+        await this.removeStudentFromSection(sectionId, studentId);
+      }
+    }
+    const updateIds = (ids: string[], id: string) => desired.length
+      ? Array.from(new Set([...ids, id]))
+      : ids.filter(value => value !== id);
+    cls.studentIds = updateIds(cls.studentIds, studentId);
+    student.enrolledClassIds = updateIds(student.enrolledClassIds, classId);
+    bumpReferenceVersion(REFERENCE_CACHE_SCOPE);
+  }
+
   public async addStudentToSection(sectionId: string, studentId: string, scheduleDays?: number[]): Promise<void> {
     bumpReferenceVersion(REFERENCE_CACHE_SCOPE);
     const ids = this.classSectionStudents.get(sectionId) || [];
@@ -611,8 +632,10 @@ export class LocalRepository implements IRepository {
     return Array.from(this.attendanceRecords.values()).filter(a => a.scheduleSlotId === slotId);
   }
 
-  public async getAttendanceByStudentId(studentId: string): Promise<AttendanceRecord[]> {
-    return Array.from(this.attendanceRecords.values()).filter(a => a.studentId === studentId);
+  public async getAttendanceByStudentId(studentId: string, range?: { from: string; to: string }): Promise<AttendanceRecord[]> {
+    return Array.from(this.attendanceRecords.values()).filter((a) =>
+      a.studentId === studentId && (!range || (a.date >= range.from && a.date <= range.to))
+    );
   }
 
   public async getAttendanceByClassId(classId: string): Promise<AttendanceRecord[]> {
@@ -625,6 +648,16 @@ export class LocalRepository implements IRepository {
 
   public async getAttendanceByMonth(month: string): Promise<AttendanceRecord[]> {
     return Array.from(this.attendanceRecords.values()).filter(a => a.date.startsWith(month));
+  }
+
+  public async insertStudentCheckin(record: AttendanceRecord): Promise<boolean> {
+    for (const other of this.attendanceRecords.values()) {
+      if (other.scheduleSlotId === record.scheduleSlotId && other.studentId === record.studentId) {
+        return false;
+      }
+    }
+    this.attendanceRecords.set(record.id, { ...record });
+    return true;
   }
 
   public async saveAttendanceRecord(record: AttendanceRecord): Promise<AttendanceRecord> {

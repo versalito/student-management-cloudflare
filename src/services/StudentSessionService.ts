@@ -85,6 +85,19 @@ export function evaluateSessionWindow(
   return { open: false, status: 'ended', reason: 'Ca đã kết thúc' };
 }
 
+/** Buổi đã được giáo viên chốt hoặc dời lịch không mở lại theo đồng hồ. */
+export function evaluateSlotWindow(
+  slot: Pick<ScheduleSlotWithClassName, 'status' | 'startTime' | 'endTime'>,
+  nowMins: number,
+  dayOffset: number,
+  earlyMinutes = EARLY_CHECKIN_MINUTES,
+): SessionWindowVerdict {
+  if (slot.status !== 'Đã lên lịch') {
+    return { open: false, status: 'ended', reason: slot.status };
+  }
+  return evaluateSessionWindow(slot.startTime, slot.endTime, nowMins, earlyMinutes, dayOffset);
+}
+
 export interface SessionSnapshotInput {
   slots: ScheduleSlotWithClassName[];
   records: AttendanceRecord[];
@@ -110,18 +123,16 @@ export function buildSessionState({
   const evaluate = (slot: ScheduleSlotWithClassName) => {
     const rec = recordMap.get(slot.id);
     const dayOffset = daysBetween(slot.date, today);
-    const win: SessionWindowVerdict = evaluateSessionWindow(
-      slot.startTime,
-      slot.endTime,
-      nowMins,
-      EARLY_CHECKIN_MINUTES,
-      dayOffset
-    );
+    const win = evaluateSlotWindow(slot, nowMins, dayOffset);
     const state: SessionStateSlot = {
       id: slot.id,
       classId: slot.classId,
       className: slot.className,
       sectionId: slot.sectionId,
+      teacherName: slot.teacherName,
+      teacherId: slot.teacherId,
+      shiftId: slot.shiftId,
+      source: slot.source,
       date: slot.date,
       startTime: slot.startTime,
       endTime: slot.endTime,
@@ -135,27 +146,15 @@ export function buildSessionState({
   };
 
   const ordered = slots
-    .filter((s) => s.status !== 'Đã hủy')
+    .filter((s) => s.status !== 'Đã hủy' && s.status !== 'Đổi lịch')
     .sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime))
     .map(evaluate);
 
-  // Ca hôm nay gồm ca có ngày bắt đầu là `today`, hoặc ca qua đêm từ hôm qua vẫn đang diễn ra hôm nay.
-  const todaySessions = ordered.filter(
-    (e) => e.state.date === today || (e.inWindow && daysBetween(e.state.date, today) === 1)
-  );
-  // Buổi đang diễn ra vẫn là `current` kể cả khi đã điểm danh (để hiện badge).
-  const current = ordered.find((e) => e.inWindow)?.state ?? null;
-
-  // Cửa sổ mở sớm 10 phút nên buổi hôm nay vừa vào `current` vẫn thoả "startTime > now".
-  // Loại nó ra để dashboard không hiện cùng một buổi ở cả "đang diễn ra" lẫn "sắp tới".
-  const upcoming = ordered.filter((e) => {
-    if (current && e.state.id === current.id) return false;
-    if (e.inWindow) return false;
-    const diff = daysBetween(e.state.date, today);
-    if (diff < 0) return true; // ngày tương lai (slot.date > today)
-    if (diff === 0) return timeToMinutes(e.state.startTime) > nowMins;
-    return false;
-  });
+  // Bao gồm ca qua đêm và ca ngày mai đã mở sớm trước nửa đêm.
+  const todaySessions = ordered.filter((e) => e.state.date === today || e.inWindow);
+  // Khi hai cửa sổ giao nhau, ưu tiên ca còn cần thao tác.
+  const current = (ordered.find((e) => e.state.canCheckIn) ?? ordered.find((e) => e.inWindow))?.state ?? null;
+  const upcoming = ordered.filter((e) => e.state.window === 'not_open');
   const next = upcoming[0]?.state ?? null;
   return {
     today,
@@ -188,7 +187,7 @@ export async function buildStudentSessionState(studentId: string): Promise<Stude
 
   const [{ slots }, records] = await Promise.all([
     loadScheduleView({ studentId, dateFrom: yesterday, dateTo: horizon }),
-    repo.getAttendanceByStudentId(studentId),
+    repo.getAttendanceByStudentId(studentId, { from: yesterday, to: horizon }),
   ]);
 
   return buildSessionState({ slots, records, today, now });
