@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { blockLabel, schoolLabel } from '@/lib/universities';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
 import { RoleGuard } from '@/components/common/RoleGuard';
@@ -212,12 +213,10 @@ export default function TeacherClassesPage() {
           <div>
             Mục tiêu:{' '}
             <strong className="text-foreground">
-              {st.targetUniversity === 'KHAC'
-                ? st.customUniversity || 'Khác'
-                : st.targetUniversity || 'HAU'}
+              {schoolLabel(st.targetUniversity, st.customUniversity)}
             </strong>
             {' • '}
-            {st.examBlock === 'KHOI_H' ? 'Khối H' : 'Khối V'}
+            {blockLabel(st.examBlock)}
             {' • '}
             {st.gradeLevel || 'Lớp 12'}
           </div>
@@ -595,10 +594,8 @@ export default function TeacherClassesPage() {
                         <div className="font-mono text-[11px] text-muted-foreground">{st.id}</div>
                         <div className="text-xs text-muted-foreground">
                           Mục tiêu:{' '}
-                          {st.targetUniversity === 'KHAC'
-                            ? st.customUniversity || 'Khác'
-                            : st.targetUniversity || 'HAU'}{' '}
-                          • {st.examBlock === 'KHOI_H' ? 'Khối H' : 'Khối V'}
+                          {schoolLabel(st.targetUniversity, st.customUniversity)}{' '}
+                          • {blockLabel(st.examBlock)}
                         </div>
                         {st.phone && (
                           <div className="text-xs font-mono text-muted-foreground flex items-center gap-1">

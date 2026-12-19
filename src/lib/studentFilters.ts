@@ -1,25 +1,4 @@
-/**
- * Bộ lọc "mục tiêu trường + khối thi" dùng chung cho Admin > Học viên.
- *
- * `ui` là giá trị mà dropdown gửi lên (`?uni=HAU_V`...). Cùng một bảng mã được
- * dùng ở hai nơi:
- *  - `matchesUniFilter`  : lọc trong bộ nhớ (LocalRepository, seed data, test).
- *  - `uniFilterToSql`    : dịch sang điều kiện PostgREST để lọc ở DB, tránh đọc
- *                          toàn bộ bảng students rồi lọc bằng JS.
- */
-export type UniFilterCode =
-  | 'HAU_V' | 'HAU_H' | 'HUCE_V' | 'HUCE_H' | 'MTCN_V' | 'MTCN_H'
-  | 'NUAE' | 'HNUE' | 'VNUFA' | 'HOU' | 'VNU-SIS' | 'KHAC';
-
-const UNI_FILTER_CODES = new Set<string>([
-  'HAU_V', 'HAU_H', 'HUCE_V', 'HUCE_H', 'MTCN_V', 'MTCN_H',
-  'NUAE', 'HNUE', 'VNUFA', 'HOU', 'VNU-SIS', 'KHAC',
-]);
-
-/** Mã lọc có hợp lệ không (mã lạ thì bỏ qua lọc ở cả hai tầng dữ liệu). */
-export function isUniFilterCode(filter: string): boolean {
-  return UNI_FILTER_CODES.has(filter);
-}
+import { combinations, schoolNames } from './universities';
 
 export interface UniFilterSubject {
   targetUniversity?: string;
@@ -27,34 +6,32 @@ export interface UniFilterSubject {
   customUniversity?: string;
 }
 
-export function matchesUniFilter(s: UniFilterSubject, filter: string): boolean {
-  if (!isUniFilterCode(filter)) return true;
-  switch (filter) {
-    case 'HAU_V': return s.targetUniversity === 'HAU' && s.examBlock === 'KHOI_V';
-    case 'HAU_H': return s.targetUniversity === 'HAU' && s.examBlock === 'KHOI_H';
-    case 'HUCE_V': return s.targetUniversity === 'HUCE' && s.examBlock === 'KHOI_V';
-    case 'HUCE_H': return s.targetUniversity === 'HUCE' && s.examBlock === 'KHOI_H';
-    case 'MTCN_V': return s.targetUniversity === 'MTCN' && s.examBlock === 'KHOI_V';
-    case 'MTCN_H': return s.targetUniversity === 'MTCN' && s.examBlock === 'KHOI_H';
-    case 'NUAE': return s.targetUniversity === 'NUAE';
-    case 'HNUE': return s.targetUniversity === 'HNUE';
-    case 'VNUFA': return s.targetUniversity === 'VNUFA';
-    case 'HOU': return s.targetUniversity === 'HOU';
-    case 'VNU-SIS': return s.targetUniversity === 'VNU-SIS';
-    case 'KHAC': return s.targetUniversity === 'KHAC' || !!s.customUniversity;
-    default: return true;
-  }
+const filterCodes = new Set(['ALL', 'KHAC', ...schoolNames.keys()]);
+
+// Giữ định dạng HAU_V cũ. ALL_H lọc mọi trường, HAU_V01 lọc đúng tổ hợp.
+export function uniFilterToSql(filter: string) {
+  const [school, block, ...extra] = filter.split('_');
+  if (!filterCodes.has(school) || extra.length || filter === 'ALL') return null;
+  const university = school === 'ALL' ? undefined : school;
+  if (block === undefined) return { university, blocks: undefined };
+  if (!/^[A-Z](?:[0-9]{2})?$/.test(block)) return null;
+  const group = block[0];
+  const suffixes = combinations[group];
+  if (!suffixes || (block.length > 1 && !suffixes.includes(block.slice(1)))) return null;
+  const codes = block.length === 1 ? [group, ...suffixes.map(n => group + n)] : [block];
+  // Một số hồ sơ cũ lưu V/H trực tiếp thay vì KHOI_V/KHOI_H.
+  return { university, blocks: codes.flatMap(code => [code, 'KHOI_' + code]) };
 }
 
-/**
- * Dịch mã lọc sang điều kiện PostgREST. Trả về `null` khi không lọc gì.
- * Trường hợp `KHAC` cần `or(...)` nên được xử lý riêng bởi caller.
- */
-export function uniFilterToSql(filter: string): { university?: string; block?: string } | null {
-  if (!filter || filter === 'ALL' || !isUniFilterCode(filter)) return null;
-  const parts = filter.split('_');
-  const block = parts.length === 2 ? parts.pop()! : undefined;
-  const university = parts.join('_');
-  if (!university) return null;
-  return { university, block: block ? `KHOI_${block}` : undefined };
+export function isUniFilterCode(filter: string) {
+  return uniFilterToSql(filter) !== null;
+}
+
+export function matchesUniFilter(student: UniFilterSubject, filter: string): boolean {
+  const criteria = uniFilterToSql(filter);
+  if (!criteria) return true;
+  const { university, blocks } = criteria;
+  if (blocks && !blocks.includes(student.examBlock || '')) return false;
+  if (university === 'KHAC') return student.targetUniversity === 'KHAC' || !!student.customUniversity;
+  return !university || student.targetUniversity === university;
 }

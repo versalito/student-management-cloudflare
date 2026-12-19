@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { StudyTargetFields } from '@/components/common/StudyTargetFields';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
 import { RoleGuard } from '@/components/common/RoleGuard';
@@ -44,7 +45,7 @@ export default function StudentSettingsPage() {
     gradeLevel: '',
     targetUniversity: '',
     customUniversity: '',
-    examBlock: 'KHOI_V' as 'KHOI_V' | 'KHOI_H',
+    examBlock: '',
     studyGoal: '',
     facebookUrl: '',
   });
@@ -72,9 +73,9 @@ export default function StudentSettingsPage() {
               address: st.address || '',
               homeTown: st.homeTown || '',
               gradeLevel: st.gradeLevel || '',
-              targetUniversity: st.targetUniversity || '',
+              targetUniversity: st.targetUniversity || (st.customUniversity ? 'KHAC' : ''),
               customUniversity: st.customUniversity || '',
-              examBlock: st.examBlock || 'KHOI_V',
+              examBlock: st.examBlock || '',
               studyGoal: st.studyGoal || '',
               facebookUrl: st.facebookUrl || '',
             });
@@ -112,7 +113,7 @@ export default function StudentSettingsPage() {
         homeTown: form.homeTown.trim(),
         gradeLevel: form.gradeLevel.trim(),
         targetUniversity: form.targetUniversity,
-        customUniversity: form.customUniversity.trim(),
+        customUniversity: form.targetUniversity === 'KHAC' ? form.customUniversity.trim() : '',
         examBlock: form.examBlock,
         studyGoal: form.studyGoal.trim(),
         facebookUrl: form.facebookUrl.trim(),
@@ -268,32 +269,14 @@ export default function StudentSettingsPage() {
                     subtitle="Định hướng trường đại học và khối thi năng khiếu"
                   />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Field label="Trường đại học mục tiêu">
-                      <Select
-                        value={form.targetUniversity}
-                        onChange={(e) => setField('targetUniversity', e.target.value)}
-                      >
-                        <option value="">— Chưa chọn —</option>
-                        <option value="HAU">HAU - ĐH Kiến trúc Hà Nội</option>
-                        <option value="HUCE">HUCE - ĐH Xây dựng</option>
-                        <option value="MTCN">MTCN - ĐH Mỹ thuật Công nghiệp</option>
-                        <option value="NUAE">NUAE - ĐH Sư phạm Nghệ thuật TW</option>
-                        <option value="HNUE">HNUE - ĐH Sư phạm Hà Nội</option>
-                        <option value="VNUFA">VNUFA - ĐH Mỹ thuật Việt Nam</option>
-                        <option value="HOU">HOU - ĐH Mở</option>
-                        <option value="VNU-SIS">VNU-SIS - ĐH Quốc gia</option>
-                        <option value="KHAC">Khác</option>
-                      </Select>
-                    </Field>
-                    <Field label="Khối thi">
-                      <Select
-                        value={form.examBlock}
-                        onChange={(e) => setField('examBlock', e.target.value as 'KHOI_V' | 'KHOI_H')}
-                      >
-                        <option value="KHOI_V">Khối V (Vẽ Mỹ thuật / Tượng)</option>
-                        <option value="KHOI_H">Khối H (Vẽ Bố cục / Người)</option>
-                      </Select>
-                    </Field>
+                    <div className="sm:col-span-2 min-w-0">
+                      <StudyTargetFields
+                        university={form.targetUniversity}
+                        block={form.examBlock}
+                        onUniversityChange={value => setField('targetUniversity', value)}
+                        onBlockChange={value => setField('examBlock', value)}
+                      />
+                    </div>
                     {form.targetUniversity === 'KHAC' && (
                       <Field label="Tên trường (tự do)">
                         <Input

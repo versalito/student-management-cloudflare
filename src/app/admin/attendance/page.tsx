@@ -5,6 +5,7 @@ import { formatSlotShortLabel, formatSlotTimeLabel } from '@/utils/schedule';
 
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { blockLabel, schoolLabel } from '@/lib/universities';
 import { Header } from '@/components/common/Header';
 import { RoleGuard } from '@/components/common/RoleGuard';
 import { useApp } from '@/context/AppContext';
@@ -540,8 +541,8 @@ function AdminAttendanceContent() {
       hideOnMobile: true,
       render: (rec) => {
         const d = studentDetailMap[rec.studentId] || studentsMap.get(rec.studentId);
-        const isH = d?.examBlock === 'KHOI_H';
-        return <Badge tone={isH ? 'warning' : 'neutral'}>{isH ? 'Khối H' : 'Khối V'}</Badge>;
+        const isH = d?.examBlock?.replace(/^KHOI_/, '').startsWith('H');
+        return <Badge tone={isH ? 'warning' : 'neutral'}>{blockLabel(d?.examBlock)}</Badge>;
       },
     },
     {
@@ -550,10 +551,7 @@ function AdminAttendanceContent() {
       hideOnMobile: true,
       render: (rec) => {
         const d = studentDetailMap[rec.studentId] || studentsMap.get(rec.studentId);
-        const uni =
-          d?.targetUniversity === 'KHAC'
-            ? d?.customUniversity || 'Trường khác'
-            : d?.targetUniversity || '—';
+        const uni = schoolLabel(d?.targetUniversity, d?.customUniversity);
         return <span className="text-muted-foreground">{uni}</span>;
       },
     },
