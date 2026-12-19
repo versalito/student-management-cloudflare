@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { isStudyTarget, nextBlock } from '@/lib/universities';
 import { repo } from '@/repositories';
 import { MAX_STUDENT_PAGE_LIMIT } from '@/repositories/IRepository';
 import { StudentService } from '@/services/StudentService';
@@ -126,7 +127,7 @@ export async function POST(request: Request) {
       gradeLevel = 'Lớp 12',
       targetUniversity = 'HAU',
       customUniversity,
-      examBlock = 'KHOI_V',
+      examBlock,
       studyGoal,
       parentPhone,
       facebookUrl,
@@ -137,6 +138,14 @@ export async function POST(request: Request) {
 
     if (!name || !name.trim()) {
       return NextResponse.json({ error: 'Vui lòng cung cấp họ và tên học sinh' }, { status: 400 });
+    }
+
+    if (typeof targetUniversity !== 'string') {
+      return NextResponse.json({ error: 'Trường mục tiêu không hợp lệ.' }, { status: 400 });
+    }
+    const selectedBlock = examBlock === undefined ? nextBlock(targetUniversity, '', true) : examBlock;
+    if (!isStudyTarget(targetUniversity, selectedBlock)) {
+      return NextResponse.json({ error: 'Vui lòng chọn trường và tổ hợp khối V hoặc H phù hợp.' }, { status: 400 });
     }
 
     const studentService = new StudentService(repo);
@@ -170,7 +179,7 @@ export async function POST(request: Request) {
     if (gradeLevel) { student.gradeLevel = gradeLevel; updatedDetails = true; }
     if (targetUniversity) { student.targetUniversity = targetUniversity; updatedDetails = true; }
     if (customUniversity) { student.customUniversity = customUniversity.trim(); updatedDetails = true; }
-    if (examBlock) { student.examBlock = examBlock; updatedDetails = true; }
+    if (selectedBlock) { student.examBlock = selectedBlock; updatedDetails = true; }
     if (studyGoal) { student.studyGoal = studyGoal.trim(); updatedDetails = true; }
     if (parentPhone) { student.parentPhone = parentPhone.trim(); updatedDetails = true; }
     if (facebookUrl) { student.facebookUrl = facebookUrl.trim(); updatedDetails = true; }

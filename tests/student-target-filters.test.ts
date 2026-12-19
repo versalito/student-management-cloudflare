@@ -2,24 +2,41 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createClient } from '@supabase/supabase-js';
 import { matchesUniFilter, uniFilterToSql } from '../src/lib/studentFilters';
-import { combinations, universities, schoolNames, schoolLabel } from '../src/lib/universities';
+import { examCodes, examGroups, isStudyTarget, nextBlock, regions, schoolLabel } from '../src/lib/universities';
 import { SupabaseStudentRepo } from '../src/repositories/supabase/SupabaseStudentRepo';
 
-test('Mọi trường đều lọc được theo khối và từng tổ hợp', () => {
-  const codes = Object.values(universities).flatMap(group => Object.keys(group));
-  assert.equal(codes.length, schoolNames.size);
-  for (const school of codes) {
-    assert.ok(schoolLabel(school).includes(school));
-    for (const [group, suffixes] of Object.entries(combinations)) {
-      for (const suffix of suffixes) {
-        const student = { targetUniversity: school, examBlock: 'KHOI_' + group + suffix };
-        assert.ok(matchesUniFilter(student, school));
-        assert.ok(matchesUniFilter(student, school + '_' + group));
-        assert.ok(matchesUniFilter(student, school + '_' + group + suffix));
-        assert.ok(matchesUniFilter(student, 'ALL_' + group));
-      }
+test('Chỉ liệt kê trường có tổ hợp năng khiếu V/H, lọc được theo trường, khối và tổ hợp', () => {
+  const schools = regions.flatMap(region => region.codes);
+  assert.equal(new Set(schools).size, schools.length);
+  for (const school of schools) {
+    assert.notEqual(schoolLabel(school), school);
+    assert.ok(examCodes(school).length);
+    for (const code of examCodes(school)) {
+      assert.match(code, /^[VH]\d{2}$/);
+      const student = { targetUniversity: school, examBlock: 'KHOI_' + code };
+      assert.ok(isStudyTarget(school, student.examBlock));
+      assert.ok(matchesUniFilter(student, school));
+      assert.ok(matchesUniFilter(student, school + '_' + code[0]));
+      assert.ok(matchesUniFilter(student, school + '_' + code));
+      assert.ok(matchesUniFilter(student, 'ALL_' + code[0]));
     }
   }
+});
+
+test('Đổi trường loại bỏ tổ hợp không phù hợp và giữ khối hợp lệ', () => {
+  assert.deepEqual(examGroups('ALL'), ['V', 'H']);
+  assert.deepEqual(examGroups('MTCN'), ['H']);
+  assert.deepEqual(examGroups('CTU'), ['V']);
+  assert.deepEqual(examCodes('HAU'), ['V00', 'V01', 'V02', 'H00', 'H02']);
+  assert.equal(nextBlock('MTCN', 'KHOI_V01', true), 'KHOI_H');
+  assert.equal(nextBlock('MTCN', 'KHOI_H01', false), 'KHOI_H');
+  assert.equal(nextBlock('HAU', 'KHOI_V01', false), 'KHOI_V01');
+  assert.equal(nextBlock('MTCN', 'KHOI_V', false), '');
+  assert.equal(isStudyTarget('HAU', 'KHOI_A00'), false);
+  assert.equal(isStudyTarget('NUAE', 'KHOI_V00'), false);
+  assert.equal(isStudyTarget('HUST', 'KHOI_V'), false);
+  assert.equal(isStudyTarget('KHAC', 'KHOI_H'), true);
+  assert.equal(uniFilterToSql('ALL_D01'), null);
 });
 
 test('Giữ bộ lọc cũ, tách tổ hợp, trường khác và mã không hợp lệ', () => {
