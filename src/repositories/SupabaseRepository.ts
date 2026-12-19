@@ -14,7 +14,7 @@ import type {
 import type { User } from '@/types/auth';
 import type { Student } from '@/types/student';
 import type { Teacher } from '@/types/teacher';
-import type { ClassEntity, ClassSection } from '@/types/classroom';
+import type { ClassEntity, ClassSection, EnrollmentUpdate } from '@/types/classroom';
 import type { ScheduleSlot, ClassRequest, TimeShift, StudentSlotSwap } from '@/types/schedule';
 import type { AttendanceRecord } from '@/types/attendance';
 import type { TuitionInvoice, PayrollRecord } from '@/types/finance';
@@ -206,6 +206,10 @@ export class SupabaseRepository implements IRepository {
   public deleteClassSection(id: string): Promise<boolean> {
     return this.classes.deleteClassSection(id);
   }
+  public saveStudentSchedule(update: EnrollmentUpdate): Promise<void> {
+    return this.classes.saveStudentSchedule(update);
+  }
+
   public addStudentToSection(sectionId: string, studentId: string, scheduleDays?: number[]): Promise<void> {
     return this.classes.addStudentToSection(sectionId, studentId, scheduleDays);
   }
@@ -289,8 +293,8 @@ export class SupabaseRepository implements IRepository {
   public getAttendanceBySlotId(slotId: string): Promise<AttendanceRecord[]> {
     return this.attendances.getAttendanceBySlotId(slotId);
   }
-  public getAttendanceByStudentId(studentId: string): Promise<AttendanceRecord[]> {
-    return this.attendances.getAttendanceByStudentId(studentId);
+  public getAttendanceByStudentId(studentId: string, range?: { from: string; to: string }): Promise<AttendanceRecord[]> {
+    return this.attendances.getAttendanceByStudentId(studentId, range);
   }
   public getAttendanceByClassId(classId: string): Promise<AttendanceRecord[]> {
     return this.attendances.getAttendanceByClassId(classId);
@@ -301,6 +305,10 @@ export class SupabaseRepository implements IRepository {
   public getAttendanceByMonth(month: string): Promise<AttendanceRecord[]> {
     return this.attendances.getAttendanceByMonth(month);
   }
+  public insertStudentCheckin(record: AttendanceRecord): Promise<boolean> {
+    return this.attendances.insertStudentCheckin(record);
+  }
+
   public saveAttendanceRecord(record: AttendanceRecord): Promise<AttendanceRecord> {
     return this.attendances.saveAttendanceRecord(record);
   }

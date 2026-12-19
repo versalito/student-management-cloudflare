@@ -90,3 +90,15 @@ export function daysBetween(fromDate: string, toDate: string): number {
   const utc2 = Date.UTC(y2, m2 - 1, d2);
   return Math.round((utc2 - utc1) / 86400000);
 }
+
+/** Calendar operations on ISO dates, independent of the browser's time zone. */
+export function shiftDate(date: string, days: number): string {
+  const value = new Date(date + 'T00:00:00Z');
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+export function getWeekDates(date: string): string[] {
+  const offset = 2 - (dateToDayOfWeek(date) ?? 2);
+  return Array.from({ length: 7 }, (_, i) => shiftDate(date, offset + i));
+}

@@ -2,7 +2,7 @@ import { repo } from '@/repositories';
 import type { ScheduleSlotQuery, ScheduleSlotWithClassName } from '@/repositories/IRepository';
 import type { ClassSection } from '@/types/classroom';
 import type { StudentSessionBooking } from '@/types/booking';
-import { dateToDayOfWeek } from '@/utils/date';
+import { attendsSlot } from '@/utils/sectionDays';
 import { resolveSlotTimeRange } from '@/utils/slotTime';
 
 /**
@@ -50,33 +50,48 @@ export async function loadScheduleView(
   };
 
   // Học sinh chỉ thấy buổi thuộc ca mình tham gia (và đúng thứ đã chọn trong ca),
-  // cộng thêm các buổi lẻ mình đã đặt. 2 query lấy ca + booking, 1 query lấy slot
-  // đã lọc ở SQL — không đọc toàn bảng.
+  // cộng thêm buổi lẻ và những buổi đã đổi ca trong ngày.
   let studentSections: ClassSection[] | null = null;
-  const studentDaysBySection = new Map<string, number[]>();
+  const enrolled = new Map<string, ClassSection[]>();
+  let classes = deps.classes;
   let bookings: StudentSessionBooking[] = [];
   let bookingBySlotId = new Map<string, StudentSessionBooking>();
+  let swaps: Awaited<ReturnType<typeof repo.getSlotSwaps>> = [];
+  let listAlternatives = false;
   if (query.studentId) {
-    studentSections = deps.sections ?? (await repo.getSectionsByStudentId(query.studentId));
-    bookings = await repo.getSessionBookings({
-      studentId: query.studentId,
-      statuses: [...ACTIVE_BOOKING_STATUSES],
-    });
+    const studentId = query.studentId;
+    const [sections, activeBookings, activeSwaps, studentClasses] = await Promise.all([
+      deps.sections ?? repo.getSectionsByStudentId(studentId),
+      repo.getSessionBookings({ studentId, statuses: [...ACTIVE_BOOKING_STATUSES] }),
+      repo.getSlotSwaps({ studentId, date: query.date, status: 'ACTIVE' }),
+      classes ?? repo.getAllClasses(),
+    ]);
+    classes = studentClasses;
+    for (const sec of sections) enrolled.set(sec.classId, [...(enrolled.get(sec.classId) || []), sec]);
+    studentSections = sections.filter((s) => s.isActive !== false);
+    bookings = activeBookings;
+    swaps = activeSwaps.filter((swap) =>
+      (!query.dateFrom || swap.date >= query.dateFrom) && (!query.dateTo || swap.date <= query.dateTo)
+    );
     bookingBySlotId = new Map(bookings.map((b) => [b.slotId, b]));
 
-    if (studentSections.length === 0 && bookings.length === 0) {
+    const enrolledClassIds = new Set(studentSections.map(s => s.classId));
+    for (const cls of classes) {
+      if (!enrolled.has(cls.id) && cls.studentIds?.includes(studentId)) enrolledClassIds.add(cls.id);
+    }
+    if (!enrolledClassIds.size && bookings.length === 0) {
       return { slots: [], studentSections };
     }
 
-    if (studentSections.length > 0) {
+    if (enrolledClassIds.size) {
       // Học viên xin lịch của MỘT lớp mình đã ghi danh (dùng cho luồng đổi ca:
       // các ca khác trong cùng lớp nằm ở section khác). Chỉ mở đúng lớp đó.
-      const enrolledClassIds = new Set(studentSections.map((s) => s.classId));
       const requestedClassId = query.classId && enrolledClassIds.has(query.classId)
         ? query.classId
         : undefined;
 
-      if (requestedClassId) {
+      if (requestedClassId && query.date) {
+        listAlternatives = true;
         slotQuery.classIds = [requestedClassId];
         slotQuery.includeUnsectioned = true;
       } else {
@@ -85,39 +100,38 @@ export async function loadScheduleView(
         slotQuery.includeUnsectioned = true;
       }
       slotQuery.excludeCancelled = true;
-      for (const sec of studentSections) {
-        // Thứ riêng của học sinh trong ca; nếu chưa chọn thì dùng thứ của ca.
-        const chosen = sec.studentScheduleDays?.[query.studentId] || [];
-        studentDaysBySection.set(sec.id, chosen.length > 0 ? chosen : sec.scheduleDays || []);
-      }
     }
   }
 
   // Buổi lẻ nằm ngoài ca của học sinh nên phải truy vấn riêng theo id.
-  const bookedSlotIds = bookings.map((b) => b.slotId);
+  const extraSlotIds = [...new Set([
+    ...bookings.map((b) => b.slotId),
+    ...swaps.map((swap) => swap.toSlotId),
+  ])];
 
   // Bảng slots là bảng lớn nên lọc ngay ở tầng dữ liệu; classes/sections/teachers
   // chỉ vài chục dòng nên đọc full để bổ sung dữ liệu hiển thị.
-  const [rawSlots, bookedRawSlots, allClasses, allSections, allTeachers] = await Promise.all([
+  const [rawSlots, extraRawSlots, allClasses, allSections, allTeachers] = await Promise.all([
     // Có `studentId` mà không thuộc ca nào thì không cần query slot; còn lại
     // (admin/giáo viên, hoặc học sinh có ca) luôn query, kể cả khi chỉ lọc theo ngày.
-    query.studentId && !slotQuery.sectionIds
+    query.studentId && !slotQuery.classIds
       ? Promise.resolve([] as ScheduleSlotWithClassName[])
       : repo.getScheduleSlotsQuery(slotQuery),
-    bookedSlotIds.length > 0
+    extraSlotIds.length > 0
       ? repo.getScheduleSlotsQuery({
-          ids: bookedSlotIds,
+          ids: extraSlotIds,
+          classId: query.classId,
           date: query.date || undefined,
           dateFrom: query.dateFrom || undefined,
           dateTo: query.dateTo || undefined,
           excludeCancelled: true,
         })
       : Promise.resolve([] as ScheduleSlotWithClassName[]),
-    deps.classes ? Promise.resolve(deps.classes) : repo.getAllClasses(),
+    classes ?? repo.getAllClasses(),
     // Cần giờ thật của ca cho cả buổi lẻ (có thể thuộc lớp khác) nên nạp toàn bộ
     // ca khi học sinh có booking; trường hợp còn lại chỉ cần ca của chính họ.
-    studentSections === null || bookings.length > 0
-      ? repo.getAllClassSections()
+    studentSections === null || extraSlotIds.length > 0 || listAlternatives
+      ? (studentSections === null && deps.sections ? deps.sections : repo.getAllClassSections())
       : Promise.resolve(studentSections),
     deps.teachers ? Promise.resolve(deps.teachers) : repo.getAllTeachers(),
   ]);
@@ -136,7 +150,9 @@ export async function loadScheduleView(
       .filter((slot) => classMap.has(slot.classId))
       // Học sinh không còn thấy buổi của lớp đã kết thúc (khớp bất biến ở
       // STUDENT_PORTAL_FIX_SPEC §2: slotsInTimetable chỉ gồm lớp còn hiệu lực).
-      .filter((slot) => !query.studentId || classMap.get(slot.classId)?.status !== 'Đã kết thúc')
+      .filter((slot) => !query.studentId || (classMap.get(slot.classId)?.status !== 'Đã kết thúc' && slot.status !== 'Đổi lịch'))
+      .filter((slot) => !query.studentId || !slot.sectionId ||
+        sectionTimeMap.get(slot.sectionId)?.classId === slot.classId)
       .map((slot) => {
         const cls = classMap.get(slot.classId);
         const sec = slot.sectionId ? sectionTimeMap.get(slot.sectionId) : undefined;
@@ -152,10 +168,11 @@ export async function loadScheduleView(
         const booking = bookingBySlotId.get(slot.id);
         return {
           ...slot,
+          shiftId: sec?.shiftId ?? slot.shiftId,
           startTime: times.startTime,
           endTime: times.endTime,
           subject: slot.subject || cls?.subject || cls?.name || '',
-          className: slot.className || cls?.name || '',
+          className: cls?.name || slot.className || '',
           meetingLink: slot.meetingLink || cls?.meetingLink || '',
           teacherName: teacher?.name || '',
           source: booking ? ('booking' as const) : ('class' as const),
@@ -167,23 +184,32 @@ export async function loadScheduleView(
 
   // Thứ riêng của từng học sinh trong ca: chỉ thấy buổi thuộc thứ mình đã chọn.
   // Buổi lẻ học sinh tự chọn thì luôn hiện, không lọc theo thứ của ca.
-  const classSlots =
-    query.studentId && studentSections
-      ? enriched.filter((slot) => {
-          if (!slot.sectionId) return true;
-          const days = studentDaysBySection.get(slot.sectionId) || [];
-          if (days.length === 0) return true;
-          const dow = dateToDayOfWeek(slot.date);
-          return dow !== null && days.includes(dow);
-        })
-      : enriched;
+  const studentId = query.studentId;
+  const classSlots = studentId && !listAlternatives
+    ? enriched.filter(slot => attendsSlot(
+        slot, studentId, enrolled.get(slot.classId) ?? [],
+        classMap.get(slot.classId)?.studentIds?.includes(studentId) ?? false
+      ))
+    : enriched;
 
-  // Gộp buổi lẻ, bỏ trùng (một buổi vừa thuộc ca vừa được đặt lẻ thì chỉ hiện 1 lần
-  // và ưu tiên nhãn ca học để không lệch với danh sách lớp).
-  const seen = new Set(classSlots.map((s) => s.id));
-  const bookedSlots = enrich(bookedRawSlots).filter((slot) => !seen.has(slot.id));
+  // Đổi một buổi chỉ có hiệu lực nếu học viên vẫn thuộc ca gốc đúng ngày đó.
+  const visible = new Map(classSlots.map((slot) => [slot.id, slot]));
+  const extra = new Map(enrich(extraRawSlots).map((slot) => [slot.id, slot]));
+  if (!listAlternatives) {
+    for (const swap of swaps) {
+      const from = visible.get(swap.fromSlotId);
+      const to = extra.get(swap.toSlotId);
+      if (!from || !to || from.classId !== to.classId ||
+          from.date !== swap.date || to.date !== swap.date) continue;
+      visible.delete(from.id);
+      visible.set(to.id, to);
+    }
+  }
+  for (const slot of extra.values()) {
+    if (slot.source === 'booking') visible.set(slot.id, slot);
+  }
 
-  const slots = [...classSlots, ...bookedSlots].sort((a, b) =>
+  const slots = [...visible.values()].sort((a, b) =>
     a.date === b.date ? a.startTime.localeCompare(b.startTime) : a.date.localeCompare(b.date)
   );
 

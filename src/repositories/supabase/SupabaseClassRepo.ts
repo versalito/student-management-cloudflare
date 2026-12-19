@@ -1,6 +1,6 @@
 import { bumpReferenceVersion, REFERENCE_CACHE_SCOPE } from '@/lib/cache/referenceCache';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { ClassEntity, ClassSection } from '@/types/classroom';
+import type { ClassEntity, ClassSection, EnrollmentUpdate } from '@/types/classroom';
 import type { StudentSlotSwap } from '@/types/schedule';
 import { diffRoster } from '@/utils/rosterDiff';
 import { mapClassFromDb, mapClassToDb, mapClassSectionFromDb, mapClassSectionToDb } from './mappers';
@@ -266,7 +266,8 @@ export class SupabaseClassRepo {
     const client = this.getClient();
     if (!client) throw new Error("Supabase Cloud client is not configured. Please set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in .env.local");
 
-    await client.from('class_sections').insert(mapClassSectionToDb(section));
+    const { error } = await client.from('class_sections').insert(mapClassSectionToDb(section));
+    if (error) throw new Error(error.message);
     await this.replaceSectionStudents(section.id, section.studentIds || []);
     return section;
   }
@@ -292,6 +293,51 @@ export class SupabaseClassRepo {
     const { error } = await client.from('class_sections').delete().eq('id', id);
     if (error) throw new Error(error.message);
     return true;
+  }
+
+  public async saveStudentSchedule(update: EnrollmentUpdate): Promise<void> {
+    const client = this.getClient();
+    if (!client) throw new Error('Supabase Cloud client is not configured.');
+    const { classId, studentId, previous, desired, wasEnrolled } = update;
+    const writeSections = async (choices: EnrollmentUpdate['desired']) => {
+      if (!choices.length) return;
+      const rows = choices.map(({ sectionId, scheduleDays }) => ({
+        student_id: studentId, section_id: sectionId, schedule_days: scheduleDays,
+      }));
+      const { error } = await client.from('class_section_students')
+        .upsert(rows, { onConflict: 'section_id,student_id' });
+      if (error) throw new Error(error.message);
+    };
+    const removeSections = async (ids: string[]) => {
+      if (!ids.length) return;
+      const { error } = await client.from('class_section_students')
+        .delete().eq('student_id', studentId).in('section_id', ids);
+      if (error) throw new Error(error.message);
+    };
+
+    // Chỉ sửa các dòng của học viên này. Ghi ca mới trước khi gỡ ca cũ.
+    const { toAdd, toRemove } = diffRoster(
+      desired.map(s => s.sectionId), previous.map(s => s.sectionId)
+    );
+    const enrolled = desired.length > 0;
+    await writeSections(desired);
+    try {
+      await removeSections(toRemove);
+      if (enrolled !== wasEnrolled) {
+        const roster = client.from('class_students');
+        const { error } = enrolled
+          ? await roster.upsert({ class_id: classId, student_id: studentId }, { onConflict: 'class_id,student_id' })
+          : await roster.delete().eq('class_id', classId).eq('student_id', studentId);
+        if (error) throw new Error(error.message);
+      }
+    } catch (error) {
+      // PostgREST dùng nhiều lệnh riêng, khôi phục ca cũ nếu bước sau lỗi.
+      await writeSections(previous);
+      await removeSections(toAdd);
+      throw error;
+    } finally {
+      bumpReferenceVersion(REFERENCE_CACHE_SCOPE);
+    }
   }
 
   public async addStudentToSection(sectionId: string, studentId: string, scheduleDays?: number[]): Promise<void> {
@@ -375,9 +421,18 @@ export class SupabaseClassRepo {
   private async replaceSectionStudents(sectionId: string, studentIds: string[]): Promise<void> {
     const client = this.getClient();
     if (!client) throw new Error("Supabase Cloud client is not configured. Please set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in .env.local");
-    await client.from('class_section_students').delete().eq('section_id', sectionId);
-    if (studentIds.length > 0) {
-      const rows = studentIds.map(stId => ({ section_id: sectionId, student_id: stId }));
+    // Sửa tên, giờ, giáo viên của ca không được xoá lịch riêng của học viên.
+    const { data, error } = await client.from('class_section_students')
+      .select('student_id').eq('section_id', sectionId);
+    if (error) throw new Error(error.message);
+    const { toAdd, toRemove } = diffRoster(studentIds, (data || []).map(row => row.student_id));
+    if (toRemove.length) {
+      const { error } = await client.from('class_section_students').delete()
+        .eq('section_id', sectionId).in('student_id', toRemove);
+      if (error) throw new Error(error.message);
+    }
+    if (toAdd.length) {
+      const rows = toAdd.map(stId => ({ section_id: sectionId, student_id: stId }));
       const { error } = await client.from('class_section_students').insert(rows);
       if (error) throw new Error(error.message);
     }

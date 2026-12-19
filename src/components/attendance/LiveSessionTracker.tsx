@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
 import { 
   CheckCircle2, Clock, AlertTriangle, XCircle, Radio, 
-  ArrowRight, RefreshCw, MapPin, User, Calendar, ChevronDown, 
+  ArrowRight, RefreshCw, User, Calendar, ChevronDown,
   ChevronUp, Phone 
 } from 'lucide-react';
 import Link from 'next/link';
+import { Select } from '@/components/ui/Field';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -24,11 +26,21 @@ interface StudentAttendanceDetail {
 
 interface LiveSessionData {
   hasActiveSession: boolean;
+  activeSlots?: Array<{
+    id: string;
+    classId: string;
+    className?: string;
+    shiftId: number;
+    startTime: string;
+    endTime: string;
+    teacherName?: string;
+  }>;
   slot?: {
     id: string;
     classId: string;
     subject: string;
     teacherId: string;
+    teacherName?: string;
     startTime: string;
     endTime: string;
     date: string;
@@ -62,30 +74,15 @@ export function LiveSessionTracker({
   attendancePathPrefix?: string;
   onStudentClick?: (studentId: string) => void;
 }) {
-  const [data, setData] = useState<LiveSessionData | null>(null);
-  const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<TabType | null>(null);
-
-  const fetchLiveSession = async () => {
-    try {
-      setLoading(true);
-      let url = '/api/attendance/current-session';
-      if (teacherId) url += `?teacherId=${teacherId}`;
-      const res = await fetch(url);
-      const json = await res.json();
-      if (json.success) {
-        setData(json);
-      }
-    } catch (e) {
-      console.error('Error fetching live session:', e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchLiveSession();
-  }, [teacherId]);
+  const [selectedSlot, setSelectedSlot] = useState('');
+  const params = new URLSearchParams();
+  if (teacherId) params.set('teacherId', teacherId);
+  if (selectedSlot) params.set('slotId', selectedSlot);
+  const url = '/api/attendance/current-session?' + params.toString();
+  const { data, loading, failed, refresh } = useLiveQuery(
+    url, (signal) => readJson<LiveSessionData>(url, signal)
+  );
 
   if (loading && !data) {
     return (
@@ -109,14 +106,14 @@ export function LiveSessionTracker({
               <Badge tone="neutral">Ngoại tuyến</Badge>
             </div>
             <p className="text-xs text-muted-foreground mt-0.5 truncate">
-              Hiện tại không có ca học nào trong thời gian điểm danh.
+              {failed ? 'Chưa thể cập nhật dữ liệu. Hệ thống sẽ tự thử lại.' : 'Hiện tại không có ca học nào đang diễn ra.'}
             </p>
           </div>
         </div>
         <Button
           variant="ghost"
           size="icon"
-          onClick={fetchLiveSession}
+          onClick={() => void refresh()}
           title="Làm mới dữ liệu"
           aria-label="Làm mới"
         >
@@ -127,11 +124,11 @@ export function LiveSessionTracker({
   }
 
   const { slot, className, stats, studentsByStatus } = data;
-  const total = stats.totalStudents || 1;
-  const attendedPct = Math.round((stats.attendedCount / total) * 100);
-  const excusedPct = Math.round((stats.excusedCount / total) * 100);
-  const unexcusedPct = Math.round((stats.unexcusedCount / total) * 100);
-  const notAttendedPct = Math.max(0, 100 - attendedPct - excusedPct - unexcusedPct);
+  const total = stats.totalStudents;
+  const attendedPct = total ? Math.round((stats.attendedCount / total) * 100) : 0;
+  const excusedPct = total ? Math.round((stats.excusedCount / total) * 100) : 0;
+  const unexcusedPct = total ? Math.round((stats.unexcusedCount / total) * 100) : 0;
+  const notAttendedPct = total ? Math.max(0, 100 - attendedPct - excusedPct - unexcusedPct) : 0;
 
   const toggleTab = (tab: TabType) => {
     setActiveTab(prev => prev === tab ? null : tab);
@@ -180,7 +177,9 @@ export function LiveSessionTracker({
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-success opacity-75" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-success" />
           </span>
-          <Badge tone="success" dot>Đang diễn ra</Badge>
+          <Badge tone={failed ? 'warning' : 'success'} dot>
+            {failed ? 'Dữ liệu chưa cập nhật' : 'Đang diễn ra'}
+          </Badge>
           <span className="text-xs font-semibold text-muted-foreground">
             {formatSlotTimeLabel(slot)}
           </span>
@@ -190,14 +189,14 @@ export function LiveSessionTracker({
           <Button
             variant="ghost"
             size="icon"
-            onClick={fetchLiveSession}
+            onClick={() => void refresh()}
             disabled={loading}
             title="Làm mới"
             aria-label="Làm mới"
           >
             <RefreshCw size={14} className={loading ? 'animate-spin text-primary' : ''} />
           </Button>
-          <Link href={`${attendancePathPrefix}?slotId=${slot.id}&classId=${slot.classId}`}>
+          <Link href={`${attendancePathPrefix}?slotId=${slot.id}&classId=${slot.classId}&date=${slot.date}`}>
             <Button variant="primary" size="sm" icon={<ArrowRight size={13} />}>
               Vào sổ điểm danh
             </Button>
@@ -205,19 +204,37 @@ export function LiveSessionTracker({
         </div>
       </div>
 
+      {data.activeSlots && data.activeSlots.length > 1 && (
+        <Select
+          aria-label="Chọn lớp đang diễn ra"
+          value={slot.id}
+          onChange={(event) => {
+            setActiveTab(null);
+            setSelectedSlot(event.target.value);
+          }}
+        >
+          {data.activeSlots.map((session) => (
+            <option key={session.id} value={session.id}>
+              {session.className || session.classId} · Ca {session.shiftId} · {session.startTime} – {session.endTime}
+              {session.teacherName ? ' · ' + session.teacherName : ''}
+            </option>
+          ))}
+        </Select>
+      )}
+
       {/* Thông tin lớp & Chỉ số % chuyên cần */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-base sm:text-lg font-bold text-foreground tracking-tight">{slot.subject}</h3>
+            <h3 className="text-base sm:text-lg font-bold text-foreground tracking-tight">{className || slot.subject}</h3>
             <Badge tone="primary">
-              {slot.classId}{className ? ` • ${className}` : ''}
+              {slot.subject || slot.classId}
             </Badge>
           </div>
           <div className="flex items-center gap-3.5 mt-2 text-xs text-muted-foreground flex-wrap">
             <span className="flex items-center gap-1.5">
               <User size={13} className="text-subtle-foreground" />
-              Giáo viên: <strong className="text-foreground font-semibold">{slot.teacherId}</strong>
+              Giáo viên: <strong className="text-foreground font-semibold">{slot.teacherName || slot.teacherId}</strong>
             </span>
             <span className="text-line-strong">•</span>
             <span className="flex items-center gap-1.5">

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
@@ -14,6 +14,8 @@ import { Sheet } from '@/components/ui/Sheet';
 import { Field, Textarea } from '@/components/ui/Field';
 import { useToast } from '@/components/ui/Toast';
 import { getTodayDateStr } from '@/utils/date';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
+import type { AttendanceRecord } from '@/types/attendance';
 import { useStudentCheckin } from '@/hooks/useStudentCheckin';
 import { formatSlotShortLabel } from '@/utils/schedule';
 import {
@@ -50,8 +52,11 @@ export default function StudentDashboardPage() {
   const { currentUser, isReady } = useApp();
   const toast = useToast();
   const [student, setStudent] = useState<any>(null);
-  const [slots, setSlots] = useState<any[]>([]);
-  const [attendance, setAttendance] = useState<any[]>([]);
+  const { data: history, refresh: refreshHistory } = useLiveQuery(
+    isReady && currentUser?.id || null,
+    (signal) => readJson<{ records: AttendanceRecord[] }>(`/api/attendance?studentId=${currentUser?.id}`, signal)
+  );
+  const attendance = history?.records || [];
   const [finance, setFinance] = useState<any>(null);
   const [requests, setRequests] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,13 +68,17 @@ export default function StudentDashboardPage() {
   const [swapLoading, setSwapLoading] = useState(false);
   const {
     sessionState,
-    setSessionState,
+    syncFailed,
     sessionMap,
     checking,
     checkinState,
-    handleCheckin,
+    handleCheckin: submitCheckin,
     refreshSessionState,
-  } = useStudentCheckin({ studentId: currentUser?.id, attendance });
+  } = useStudentCheckin({ studentId: currentUser?.id });
+  const handleCheckin = async (slot: { id: string }) => {
+    await submitCheckin(slot);
+    void refreshHistory();
+  };
 
   // Ngày hôm nay lấy từ server để nhãn ngày không lệch theo đồng hồ máy.
   const todayStr = sessionState?.today || getTodayDateStr();
@@ -85,36 +94,20 @@ export default function StudentDashboardPage() {
           return {};
         }
       };
-      const [st, sc, at, fi, rq, ss] = await Promise.all([
+      const [st, fi, rq] = await Promise.all([
         safe(`/api/students?id=${currentUser.id}`),
-        safe(`/api/schedule?studentId=${currentUser.id}`),
-        safe(`/api/attendance?studentId=${currentUser.id}`),
         safe(`/api/finance?studentId=${currentUser.id}&summary=true`),
         safe(`/api/requests?studentId=${currentUser.id}`),
-        safe(`/api/student/session-state?studentId=${currentUser.id}`),
       ]);
       setStudent(st.student || null);
-      setSlots(sc.slots || []);
-      setAttendance(at.records || []);
       setFinance(fi || null);
       setRequests(rq.requests || []);
-      setSessionState(ss?.today ? ss : null);
       setLoading(false);
     })();
   }, [isReady, currentUser]);
 
-  const slotById = useMemo(() => new Map(slots.map((s) => [s.id, s])), [slots]);
-
-  /** Ca hôm nay + 5 ca kế tiếp đều do server chọn (đã sort, đúng lớp của HS). */
-  const todaySlots = useMemo(
-    () => (sessionState?.todaySessions || []).map((s) => ({ ...slotById.get(s.id), ...s })),
-    [sessionState, slotById]
-  );
-
-  const upcoming = useMemo(
-    () => (sessionState?.upcoming || []).map((s) => ({ ...slotById.get(s.id), ...s })),
-    [sessionState, slotById]
-  );
+  const todaySlots = sessionState?.todaySessions || [];
+  const upcoming = sessionState?.upcoming || [];
 
   const openAbsence = (slot: any) => {
     setAbsenceSlot(slot);
@@ -163,7 +156,7 @@ export default function StudentDashboardPage() {
       const res = await fetch('/api/schedule?classId=' + slot.classId + '&date=' + slot.date);
       const data = await res.json();
       const all = (data.slots || []).filter(
-        (s: any) => s.id !== slot.id && s.status !== 'Đã hủy'
+        (s: any) => s.id !== slot.id && s.status === 'Đã lên lịch' && !sessionMap[s.id]
       );
       setSwapTargets(all.sort((a: any, b: any) => (a.startTime || '').localeCompare(b.startTime || '')));
     } catch {
@@ -189,6 +182,7 @@ export default function StudentDashboardPage() {
       if (res.ok) {
         toast.success('Đã đổi ca trong ngày. Sổ điểm danh sẽ cập nhật theo ca mới.');
         setSwapSlot(null);
+        void refreshSessionState();
       } else {
         toast.error(data.error || 'Đổi ca thất bại.');
       }
@@ -202,7 +196,7 @@ export default function StudentDashboardPage() {
   const present = attendance.filter((a) => a.status === 'Có mặt').length;
   const late = attendance.filter((a) => a.status === 'Đi muộn').length;
   const absent = attendance.filter((a) => a.status.includes('Vắng')).length;
-  const attended = present + late;
+  const attended = present + late + attendance.filter((a) => a.status === 'Điểm danh bù').length;
   const rate = attendance.length ? Math.round((attended / attendance.length) * 100) : 100;
   const remaining = student?.remainingSessions ?? 0;
   const debt = finance?.totalDebt ?? 0;
@@ -215,6 +209,7 @@ export default function StudentDashboardPage() {
         <Header title="Trang chủ" subtitle={`Chào ${currentUser?.name || ''}, đây là việc học hôm nay`} />
 
         <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
+          {syncFailed && <p role="alert">Chưa cập nhật được ca học. Hệ thống đang thử lại.</p>}
           {/* Ca học hôm nay */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
@@ -276,7 +271,7 @@ export default function StudentDashboardPage() {
                           variant="secondary"
                           size="sm"
                           icon={<ArrowRightLeft size={14} />}
-                          disabled={state.type === 'closed' && state.window === 'ended'}
+                          disabled={slot.source === 'booking' || state.type === 'done' || (state.type === 'closed' && state.window === 'ended')}
                           onClick={() => openSwap(slot)}
                         >
                           Đổi ca

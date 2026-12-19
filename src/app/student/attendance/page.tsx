@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
 import { RoleGuard } from '@/components/common/RoleGuard';
@@ -10,12 +11,21 @@ import { AttendanceBadge } from '@/components/ui/Badge';
 import { DataTable, Column } from '@/components/ui/DataTable';
 import { CheckCircle2, Clock, FileCheck, UserX, Calendar } from 'lucide-react';
 
+type HistoryRow = AttendanceRecord & { className?: string; startTime?: string; endTime?: string };
+
 export default function StudentAttendancePage() {
   const { currentUser, isReady } = useApp();
-  const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+  const url = isReady && currentUser?.id
+    ? '/api/attendance?includePending=true&studentId=' + encodeURIComponent(currentUser.id)
+    : null;
+  const { data, loading, failed } = useLiveQuery(url, signal =>
+    readJson<{ records: HistoryRow[] }>(url!, signal)
+  );
+  const records = [...(data?.records ?? [])].sort((a, b) =>
+    b.date.localeCompare(a.date) || (a.startTime || '').localeCompare(b.startTime || '')
+  );
 
-  const columns: Column<AttendanceRecord>[] = [
+  const columns: Column<HistoryRow>[] = [
     {
       key: 'date',
       header: 'Ngày',
@@ -29,12 +39,12 @@ export default function StudentAttendancePage() {
     {
       key: 'classId',
       header: 'Lớp',
-      render: (r) => <span className="font-semibold text-primary">{r.classId}</span>,
+      render: (r) => <span className="font-semibold text-primary">{r.className || r.classId}</span>,
     },
     {
       key: 'scheduleSlotId',
       header: 'Ca',
-      render: (r) => <span className="text-muted-foreground">{r.scheduleSlotId}</span>,
+      render: (r) => <span className="text-muted-foreground">{r.startTime && r.endTime ? r.startTime + " – " + r.endTime : r.scheduleSlotId}</span>,
     },
     {
       key: 'status',
@@ -57,23 +67,6 @@ export default function StudentAttendancePage() {
     },
   ];
 
-  useEffect(() => {
-    if (!isReady || !currentUser?.id) return;
-
-    async function load() {
-      try {
-        const res = await fetch(`/api/attendance?studentId=${currentUser?.id || ""}`);
-        const data = await res.json();
-        setRecords(data.records || []);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
-      }
-    }
-    load();
-  }, [currentUser, isReady]);
-
   const present = records.filter(r => r.status === 'Có mặt').length;
   const late = records.filter(r => r.status === 'Đi muộn').length;
   const excused = records.filter(r => r.status === 'Vắng có phép').length;
@@ -88,6 +81,7 @@ export default function StudentAttendancePage() {
         />
 
         <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
+          {failed && <p role="alert">Chưa cập nhật được điểm danh. Hệ thống đang thử lại.</p>}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <StatCard
               label="Có mặt"
@@ -119,7 +113,7 @@ export default function StudentAttendancePage() {
             />
           </div>
 
-          <DataTable<AttendanceRecord>
+          <DataTable<HistoryRow>
             columns={columns}
             rows={records}
             rowKey={(r) => r.id}

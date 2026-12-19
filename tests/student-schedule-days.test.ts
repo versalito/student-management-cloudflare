@@ -1,5 +1,6 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { loadScheduleView } from '../src/services/ScheduleViewService';
 import { repo } from '../src/repositories';
 import { GET as attendanceGet } from '../src/app/api/attendance/route';
 import { POST as enrollPost } from '../src/app/api/classes/enroll/route';
@@ -141,6 +142,8 @@ describe('Ca riêng + Thứ riêng + Đổi ca trong ngày (schedule_days & stud
   });
 
   it('2. Đổi ca nhanh trong ngày: từ slot ca A sang slot ca B cùng ngày', async () => {
+    const alternatives = await loadScheduleView({ studentId, classId, date: monday });
+    assert.deepEqual(alternatives.slots.map(s => s.id), ['SCH_SD001_MON_A', 'SCH_SD001_MON_B']);
     const swapRes = await swapPost(
       swapReq({
         studentId,
@@ -153,6 +156,10 @@ describe('Ca riêng + Thứ riêng + Đổi ca trong ngày (schedule_days & stud
     assert.equal(swapRes.status, 200, 'Đổi ca must 200: ' + JSON.stringify(swapData));
     assert.ok(swapData.success, 'Đổi ca phải thành công');
     assert.equal(swapData.swap.status, 'ACTIVE');
+    const schedule = await loadScheduleView({ studentId });
+    assert.deepEqual(schedule.slots.map(s => s.id), ['SCH_SD001_MON_B']);
+    assert.equal(schedule.slots[0].startTime, '10:15');
+    assert.equal(schedule.slots[0].className, 'Toán - Test Ca Riêng');
 
     const attRes = await attendanceGet(
       authed('http://localhost/api/attendance?slotId=SCH_SD001_MON_B')

@@ -1,6 +1,8 @@
 'use client';
 
-import { getTodayDateStr } from '@/utils/date';
+import { useAttendanceRegister } from '@/hooks/useAttendanceRegister';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
+import { getTodayDateStr, getNowTimeStr } from '@/utils/date';
 import { formatSlotShortLabel, formatSlotTimeLabel } from '@/utils/schedule';
 
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
@@ -26,7 +28,6 @@ import {
   Textarea,
   Select,
   Sheet,
-  SegmentedControl,
   DataTable,
   EmptyState,
   useToast,
@@ -44,7 +45,6 @@ import {
   Pencil,
   Info,
   Search,
-  X,
 } from 'lucide-react';
 
 interface ExtendedAttendanceRecord extends AttendanceRecord {
@@ -71,14 +71,10 @@ function AdminAttendanceContent() {
   const [selectedDate, setSelectedDate] = useState<string>(dateParam || getTodayDateStr());
   const [classes, setClasses] = useState<ClassEntity[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>(classIdParam || 'ALL');
-  const [slots, setSlots] = useState<ScheduleSlot[]>([]);
-  const [selectedSlotId, setSelectedSlotId] = useState<string>('');
+  const [selectedSlotId, setSelectedSlotId] = useState<string>(searchParams.get('slotId') || '');
 
   const [studentsMap, setStudentsMap] = useState<Map<string, Student>>(new Map());
-  const [records, setRecords] = useState<ExtendedAttendanceRecord[]>([]);
 
-  const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
-  const [loadingAttendance, setLoadingAttendance] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
 
   const [isMakeupModalOpen, setIsMakeupModalOpen] = useState<boolean>(false);
@@ -124,108 +120,23 @@ function AdminAttendanceContent() {
     initData();
   }, []);
 
-  // 2. Nạp danh sách Ca học theo ngày và lớp
-  useEffect(() => {
-    async function loadSlots() {
-      if (!selectedDate) return;
-      setLoadingSlots(true);
-      try {
-        let url = '/api/schedule?date=' + selectedDate;
-        if (selectedClassId && selectedClassId !== 'ALL') {
-          url += '&classId=' + selectedClassId;
-        }
-        const res = await fetch(url);
-        const data = await res.json();
-        const loadedSlots: ScheduleSlot[] = data.slots || [];
-        setSlots(loadedSlots);
-
-        if (loadedSlots.length > 0) {
-          const currentExists = loadedSlots.some((s) => s.id === selectedSlotId);
-          if (!currentExists && selectedSlotId !== 'ALL') {
-            setSelectedSlotId('ALL');
-          }
-        } else {
-          setSelectedSlotId('');
-          setRecords([]);
-        }
-      } catch (err) {
-        console.error('Lỗi khi tải danh sách ca học:', err);
-        toast.error('Không tải được ca học');
-      } finally {
-        setLoadingSlots(false);
-      }
-    }
-    loadSlots();
-  }, [selectedDate, selectedClassId]);
-
-  // 3. Nạp sổ điểm danh cho ca đang chọn
-  // 3. Nạp sổ điểm danh cho ca đang chọn hoặc tất cả các ca
-  useEffect(() => {
-    if (!selectedSlotId || slots.length === 0) {
-      setRecords([]);
-      return;
-    }
-
-    const isAllSlots = selectedSlotId === 'ALL';
-    const targetSlots = isAllSlots ? slots : slots.filter((s) => s.id === selectedSlotId);
-    if (targetSlots.length === 0) {
-      setRecords([]);
-      return;
-    }
-
-    async function loadSlotAttendance() {
-      setLoadingAttendance(true);
-      try {
-        const slotResults = await Promise.all(
-          targetSlots.map(async (slot) => {
-            const res = await fetch('/api/attendance?slotId=' + slot.id);
-            const data = await res.json();
-            const existingRecords: AttendanceRecord[] = data.records || [];
-
-            const allStudentIds = new Set<string>();
-            existingRecords.forEach((r) => allStudentIds.add(r.studentId));
-
-            return Array.from(allStudentIds).map((stId): ExtendedAttendanceRecord => {
-              const student = studentsMap.get(stId);
-              const found = existingRecords.find((r) => r.studentId === stId);
-
-              if (found) {
-                return {
-                  ...found,
-                  studentName: student?.name || 'Học viên ' + stId,
-                  studentPhone: student?.phone || '-',
-                };
-              }
-
-              return {
-                id: 'ATT_NEW_' + slot.id + '_' + stId,
-                scheduleSlotId: slot.id,
-                classId: slot.classId,
-                studentId: stId,
-                date: slot.date,
-                status: 'Có mặt',
-                checkinTime: slot.startTime ? slot.startTime + ':00' : '08:00:00',
-                updatedBy: actorId,
-                updatedAt: new Date().toISOString(),
-                method: 'MANUAL',
-                studentName: student?.name || 'Học viên ' + stId,
-                studentPhone: student?.phone || '-',
-              };
-            });
-          })
-        );
-
-        setRecords(slotResults.flat());
-      } catch (err) {
-        console.error('Lỗi khi tải chi tiết điểm danh:', err);
-        toast.error('Không nạp được sổ điểm danh');
-      } finally {
-        setLoadingAttendance(false);
-      }
-    }
-
-    loadSlotAttendance();
-  }, [selectedSlotId, slots, studentsMap]);
+  const scheduleUrl = selectedDate && '/api/schedule?date=' + selectedDate +
+    (selectedClassId === 'ALL' ? '' : '&classId=' + encodeURIComponent(selectedClassId));
+  const { data: schedule, loading: loadingSlots, failed: scheduleFailed } = useLiveQuery(
+    scheduleUrl || null,
+    signal => readJson<{ slots: ScheduleSlot[] }>(scheduleUrl, signal)
+  );
+  const slots = (schedule?.slots || []).filter(s => s.status !== 'Đã hủy' && s.status !== 'Đổi lịch');
+  const selected = slots.some(s => s.id === selectedSlotId) ? selectedSlotId : slots.length ? 'ALL' : '';
+  const { records, changes, edit, saved, loading: loadingAttendance, failed } =
+    useAttendanceRegister<ExtendedAttendanceRecord>(
+      slots.filter(s => selected === 'ALL' || s.id === selected).map(s => s.id),
+      row => ({
+        ...row,
+        studentName: studentsMap.get(row.studentId)?.name || 'Học viên ' + row.studentId,
+        studentPhone: studentsMap.get(row.studentId)?.phone || '-',
+      })
+    );
 
   const counts = useMemo(() => {
     let present = 0;
@@ -277,20 +188,16 @@ function AdminAttendanceContent() {
   };
 
   const handleStatusChange = (index: number, newStatus: AttendanceStatus) => {
-    const updated = [...records];
-    const rec = updated[index];
+    const rec = { ...records[index] };
     rec.status = newStatus;
 
-    const currentSlot = slots.find((s) => s.id === selectedSlotId);
-    const now = new Date();
-    const nowTimeStr = now.toTimeString().split(' ')[0];
-
+    const nowTimeStr = getNowTimeStr();
     if (newStatus === 'Có mặt') {
       if (!rec.checkinTime) {
-        rec.checkinTime = currentSlot?.startTime ? currentSlot.startTime + ':00' : nowTimeStr;
+        rec.checkinTime = nowTimeStr;
       }
     } else if (newStatus === 'Đi muộn') {
-      rec.checkinTime = nowTimeStr;
+      rec.checkinTime ||= nowTimeStr;
     } else if (newStatus === 'Điểm danh bù') {
       if (!rec.checkinTime) {
         rec.checkinTime = nowTimeStr;
@@ -302,30 +209,29 @@ function AdminAttendanceContent() {
       rec.checkinTime = undefined;
     }
 
-    setRecords(updated);
+    edit(rec);
   };
 
   const handleMarkAllPresent = () => {
-    const currentSlot = slots.find((s) => s.id === selectedSlotId);
-    const defaultTime = currentSlot?.startTime ? currentSlot.startTime + ':00' : '08:00:00';
+    const defaultTime = getNowTimeStr();
     const updated = records.map((r) => ({
       ...r,
       status: 'Có mặt' as AttendanceStatus,
       checkinTime: r.checkinTime || defaultTime,
     }));
-    setRecords(updated);
+    edit(...updated);
     toast.info('Đã đánh dấu ' + updated.length + ' học viên có mặt');
   };
 
   const handleSaveAttendance = async () => {
-    if (!selectedSlotId || records.length === 0) {
+    if (!selected || changes.length === 0) {
       toast.error('Chưa có dữ liệu để lưu');
       return;
     }
 
     setSaving(true);
     try {
-      const cleanedRecords: AttendanceRecord[] = records.map((r) => ({
+      const cleanedRecords: AttendanceRecord[] = changes.map((r) => ({
         id: r.id.startsWith('ATT_NEW_')
           ? 'ATT_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)
           : r.id,
@@ -348,19 +254,14 @@ function AdminAttendanceContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           records: cleanedRecords,
-          slotId: selectedSlotId === 'ALL' ? undefined : selectedSlotId,
+          slotId: selected === 'ALL' ? undefined : selected,
           userRole: 'ADMIN',
         }),
       });
       const resData = await res.json();
       if (res.ok && resData.success) {
         toast.success('Đã lưu sổ điểm danh (' + cleanedRecords.length + ' học viên)');
-        setRecords((prev) =>
-          prev.map((item, idx) => ({
-            ...item,
-            id: cleanedRecords[idx].id,
-          }))
-        );
+        await saved();
       } else {
         throw new Error(resData.error || 'Lưu thất bại');
       }
@@ -433,7 +334,7 @@ function AdminAttendanceContent() {
       return;
     }
 
-    const currentSlot = slots.find((s) => s.id === selectedSlotId);
+    const currentSlot = slots.find((s) => s.id === selected);
     if (!currentSlot) {
       toast.error('Chưa xác định được ca học hiện tại');
       return;
@@ -441,7 +342,7 @@ function AdminAttendanceContent() {
 
     const student = studentsMap.get(makeupStudentId);
     const existingIndex = records.findIndex((r) => r.studentId === makeupStudentId);
-    const nowTimeStr = new Date().toTimeString().split(' ')[0];
+    const nowTimeStr = getNowTimeStr();
 
     if (existingIndex >= 0) {
       const updated = [...records];
@@ -453,11 +354,11 @@ function AdminAttendanceContent() {
         checkinTime: updated[existingIndex].checkinTime || nowTimeStr,
         method: 'MANUAL',
       };
-      setRecords(updated);
+      edit(updated[existingIndex]);
     } else {
       const newMakeupRecord: ExtendedAttendanceRecord = {
-        id: 'ATT_NEW_' + selectedSlotId + '_' + makeupStudentId,
-        scheduleSlotId: selectedSlotId,
+        id: 'ATT_NEW_' + selected + '_' + makeupStudentId,
+        scheduleSlotId: selected,
         classId: currentSlot.classId,
         studentId: makeupStudentId,
         date: currentSlot.date,
@@ -471,14 +372,14 @@ function AdminAttendanceContent() {
         studentName: student?.name || 'Học viên ' + makeupStudentId,
         studentPhone: student?.phone || '-',
       };
-      setRecords([newMakeupRecord, ...records]);
+      edit(newMakeupRecord);
     }
 
     setIsMakeupModalOpen(false);
     toast.success('Đã ghi điểm danh bù cho ' + (student?.name || makeupStudentId));
   };
 
-  const currentSlot = slots.find((s) => s.id === selectedSlotId);
+  const currentSlot = slots.find((s) => s.id === selected);
 
   const filteredStudentsForModal = useMemo(() => {
     const list = Array.from(studentsMap.values());
@@ -505,7 +406,7 @@ function AdminAttendanceContent() {
         </button>
       ),
     },
-    ...(selectedSlotId === 'ALL' || selectedClassId === 'ALL'
+    ...(selected === 'ALL' || selectedClassId === 'ALL'
       ? [
           {
             key: 'slotInfo',
@@ -589,21 +490,25 @@ function AdminAttendanceContent() {
       },
     },
     {
+      key: 'checkinTime',
+      header: 'Giờ vào',
+      render: rec => <span className="tabular text-sm">{rec.checkinTime || '—'}</span>,
+    },
+    {
       key: 'status',
       header: 'Trạng thái buổi học',
       render: (rec) => {
         const idx = records.indexOf(rec);
         const opts: { value: AttendanceStatus; label: string; tone: string }[] = [
           { value: 'Có mặt', label: 'Có mặt', tone: 'success' },
+          { value: 'Đi muộn', label: 'Đi muộn', tone: 'warning' },
           { value: 'Vắng không phép', label: 'Vắng', tone: 'danger' },
           { value: 'Vắng có phép', label: 'Nghỉ phép', tone: 'info' },
         ];
         return (
           <div className="flex items-center gap-1.5 flex-wrap">
             {opts.map((o) => {
-              const active =
-                rec.status === o.value ||
-                (o.value === 'Vắng có phép' && rec.status === 'Điểm danh bù');
+              const active = rec.status === o.value;
               return (
                 <Button
                   key={o.value}
@@ -616,6 +521,7 @@ function AdminAttendanceContent() {
                 </Button>
               );
             })}
+            {String(rec.status) === 'Chưa điểm danh' && <Badge tone="neutral">Chưa điểm danh</Badge>}
             {rec.status === 'Điểm danh bù' && <Badge tone="primary">Bù</Badge>}
           </div>
         );
@@ -628,6 +534,7 @@ function AdminAttendanceContent() {
       <Header title="Sổ điểm danh" subtitle="Chuyên cần toàn trường và điểm danh bù" />
 
       <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
+        {(failed || scheduleFailed) && <p role="alert">Chưa cập nhật được sổ điểm danh. Hệ thống đang thử lại.</p>}
         <Link
           href="/admin/attendance/analytics"
           className="flex items-center justify-between gap-3 bg-card border border-line rounded-card shadow-card p-4 hover:shadow-pop transition-shadow"
@@ -664,7 +571,7 @@ function AdminAttendanceContent() {
             </Field>
             <Field label="Ca học">
               <Select
-                value={selectedSlotId}
+                value={selected}
                 onChange={(e) => setSelectedSlotId(e.target.value)}
                 disabled={loadingSlots || slots.length === 0}
               >
@@ -675,7 +582,7 @@ function AdminAttendanceContent() {
                     <option value="ALL">Tất cả các ca ({slots.length} ca)</option>
                     {slots.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {formatSlotTimeLabel(s)} · {s.subject} ({s.classId})
+                        {formatSlotTimeLabel(s)} · {classes.find(c => c.id === s.classId)?.name || s.classId}
                       </option>
                     ))}
                   </>
@@ -684,7 +591,7 @@ function AdminAttendanceContent() {
             </Field>
           </div>
 
-          {selectedSlotId === 'ALL' && slots.length > 0 && (
+          {selected === 'ALL' && slots.length > 0 && (
             <div className="mt-4 pt-4 border-t border-line flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]">
               <Badge tone="primary">Tất cả các ca</Badge>
               <span className="text-muted-foreground">
@@ -737,7 +644,7 @@ function AdminAttendanceContent() {
               Điểm danh bù
             </Button>
           </div>
-          <Button icon={<Save size={16} />} loading={saving} disabled={records.length === 0} onClick={handleSaveAttendance}>
+          <Button icon={<Save size={16} />} loading={saving} disabled={!changes.length || failed || scheduleFailed} onClick={handleSaveAttendance}>
             Lưu sổ điểm danh
           </Button>
         </div>
@@ -745,7 +652,7 @@ function AdminAttendanceContent() {
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-[15px] font-bold text-foreground">
             Danh sách học viên
-            {selectedSlotId === 'ALL' ? (
+            {selected === 'ALL' ? (
               <span className="ml-2 text-[13px] font-normal text-muted-foreground">
                 Tất cả các ca ({slots.length} ca học)
               </span>
@@ -758,7 +665,7 @@ function AdminAttendanceContent() {
           <Badge tone="neutral">{records.length} học viên</Badge>
         </div>
 
-        {!selectedSlotId && !loadingAttendance ? (
+        {!selected && !loadingAttendance ? (
           <Card>
             <EmptyState
               icon={<UserCheck size={24} />}
@@ -813,16 +720,20 @@ function AdminAttendanceContent() {
                       {remaining} buổi
                     </Button>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <p className="text-xs text-muted-foreground">
+                    {classes.find(c => c.id === rec.classId)?.name || rec.classId} · {slots.find(s => s.id === rec.scheduleSlotId)?.startTime}
+                    {rec.checkinTime && ' · Vào lúc ' + rec.checkinTime}
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5">
                     {(
                       [
                         { v: 'Có mặt', l: 'Có mặt' },
+                        { v: 'Đi muộn', l: 'Đi muộn' },
                         { v: 'Vắng không phép', l: 'Vắng' },
                         { v: 'Vắng có phép', l: 'Nghỉ phép' },
                       ] as { v: AttendanceStatus; l: string }[]
                     ).map((o) => {
-                      const active =
-                        rec.status === o.v || (o.v === 'Vắng có phép' && rec.status === 'Điểm danh bù');
+                      const active = rec.status === o.v;
                       return (
                         <Button
                           key={o.v}

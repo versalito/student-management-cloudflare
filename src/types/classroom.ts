@@ -33,7 +33,22 @@ export interface ClassSection {
   studentScheduleDays?: Record<string, number[]>;
   // Chỉ có ở phản hồi dành cho học viên: ca này có học viên đang hỏi hay không.
   isMine?: boolean;
+  myScheduleDays?: number[];
   studentCount?: number;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** Các ca của một học viên trong một lớp, trước và sau khi lưu. */
+export interface SectionChoice {
+  sectionId: string;
+  scheduleDays: number[];
+}
+
+export interface EnrollmentUpdate {
+  classId: string;
+  studentId: string;
+  wasEnrolled: boolean;
+  previous: SectionChoice[];
+  desired: SectionChoice[];
 }

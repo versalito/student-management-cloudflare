@@ -1,13 +1,13 @@
 'use client';
 
-import React, { useCallback, useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { Header } from '@/components/common/Header';
 import { useApp } from '@/context/AppContext';
 import { RoleGuard } from '@/components/common/RoleGuard';
-import { ScheduleSlot, TimeShift, TIME_SHIFTS } from '@/types/schedule';
+import { ScheduleSlot } from '@/types/schedule';
 import type { ScheduleSlotWithClassName } from '@/repositories/IRepository';
-import { ClassEntity } from '@/types/classroom';
+import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { LinkButton } from '@/components/ui/LinkButton';
@@ -31,7 +31,7 @@ import {
   CheckCircle2,
   Trash2,
 } from 'lucide-react';
-import { getTodayDateStr, getTodayDateStrByDate, getNowTimeStr, minutesTo24h, timeToMinutes } from '@/utils/date';
+import { getTodayDateStr, dateToDayOfWeek, getWeekDates, shiftDate, getNowTimeStr, minutesTo24h, timeToMinutes } from '@/utils/date';
 import { cn } from '@/lib/cn';
 import {
   computeTimelineBounds,
@@ -50,41 +50,10 @@ const DAY_LABELS: Record<number, string> = {
   8: 'Chủ nhật',
 };
 
-const WEEK_DAYS = 7;
-
-function dayOfWeekNumber(dateStr: string): number {
-  const d = new Date(dateStr + 'T00:00:00+07:00');
-  const g = d.getDay();
-  return g === 0 ? 8 : g + 1;
-}
-
 function formatDayLabel(dateStr: string): string {
-  const day = dayOfWeekNumber(dateStr);
+  const day = dateToDayOfWeek(dateStr) ?? 2;
   const [, m, dd] = dateStr.split('-');
   return `${DAY_LABELS[day]} (${dd}/${m})`;
-}
-
-function toSaigonDate(dateStr: string): Date {
-  return new Date(dateStr + 'T00:00:00+07:00');
-}
-
-function getMonday(dateStr: string): Date {
-  const d = toSaigonDate(dateStr);
-  const g = d.getDay();
-  const offset = g === 0 ? -6 : 1 - g;
-  d.setDate(d.getDate() + offset);
-  return d;
-}
-
-function getWeekDates(refDateStr: string): string[] {
-  const monday = getMonday(refDateStr);
-  const dates: string[] = [];
-  for (let i = 0; i < WEEK_DAYS; i++) {
-    const d = new Date(monday);
-    d.setDate(monday.getDate() + i);
-    dates.push(getTodayDateStrByDate(d));
-  }
-  return dates;
 }
 
 function formatWeekRange(weekDates: string[]): string {
@@ -98,13 +67,9 @@ function formatWeekRange(weekDates: string[]): string {
 
 export default function StudentSchedulePage() {
   const { currentUser, isReady } = useApp();
-  const [slots, setSlots] = useState<ScheduleSlotWithClassName[]>([]);
-  const [classes, setClasses] = useState<ClassEntity[]>([]);
-  const [shifts, setShifts] = useState<TimeShift[]>(TIME_SHIFTS);
-  const [loading, setLoading] = useState(true);
   const [weekRefDate, setWeekRefDate] = useState(getTodayDateStr());
   const toast = useToast();
-  const [absenceSlot, setAbsenceSlot] = useState<ScheduleSlot | null>(null);
+  const [absenceSlot, setAbsenceSlot] = useState<ScheduleSlotWithClassName | null>(null);
   const [absenceReason, setAbsenceReason] = useState('');
   const [requestSubmitting, setRequestSubmitting] = useState(false);
   const [cancelingBookingId, setCancelingBookingId] = useState<string | null>(null);
@@ -114,63 +79,22 @@ export default function StudentSchedulePage() {
   const { sessionState, checking, checkinState, handleCheckin, refreshSessionState } =
     useStudentCheckin({ studentId: currentUser?.id });
   const todayStr = sessionState?.today || getTodayDateStr();
-  const nowTimeStr = getNowTimeStr();
-
-  const loadSchedule = useCallback(async () => {
-    if (!currentUser?.id) return;
-    setLoading(true);
-    // Cửa sổ điểm danh tải song song để CTA có trạng thái ngay khi TKB hiện ra.
-    void refreshSessionState();
-    try {
-      const [slotRes, clsRes, shiftRes] = await Promise.all([
-        fetch(`/api/schedule?studentId=${currentUser.id}`),
-        fetch('/api/classes'),
-        fetch('/api/shifts'),
-      ]);
-      const slotData = await slotRes.json();
-      const clsData = await clsRes.json();
-      const shiftData = await shiftRes.json();
-
-      setSlots(slotData.slots || []);
-      setClasses(clsData.classes || []);
-      if (shiftData.shifts) setShifts(shiftData.shifts);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  }, [currentUser?.id, refreshSessionState]);
-
-  useEffect(() => {
-    if (!isReady || !currentUser?.id) return;
-    void loadSchedule();
-  }, [currentUser?.id, isReady, loadSchedule]);
-
-  const classMap = new Map(classes.map((c) => [c.id, c]));
+  const nowTimeStr = sessionState?.now || getNowTimeStr();
 
   const weekDates = getWeekDates(weekRefDate);
-  const weekDateSet = new Set(weekDates);
+  const scheduleUrl = isReady && currentUser?.id
+    ? `/api/schedule?studentId=${encodeURIComponent(currentUser.id)}&from=${weekDates[0]}&to=${weekDates[6]}`
+    : null;
+  const { data, loading, failed, refresh: loadSchedule } = useLiveQuery(
+    scheduleUrl,
+    (signal) => readJson<{ slots: ScheduleSlotWithClassName[] }>(scheduleUrl!, signal)
+  );
+  const weekSlots = useMemo(() => data?.slots ?? [], [data]);
+  const goPrevWeek = () => setWeekRefDate(shiftDate(weekRefDate, -7));
+  const goNextWeek = () => setWeekRefDate(shiftDate(weekRefDate, 7));
+  const goThisWeek = () => setWeekRefDate(todayStr);
 
-  const weekSlots = slots
-    .filter((s) => weekDateSet.has(s.date) && s.status !== 'Đã hủy')
-    .sort((a, b) => {
-      if (a.date !== b.date) return a.date.localeCompare(b.date);
-      return (a.startTime || '00:00').localeCompare(b.startTime || '00:00');
-    });
-
-  const goPrevWeek = () => {
-    const d = toSaigonDate(weekRefDate);
-    d.setDate(d.getDate() - 7);
-    setWeekRefDate(getTodayDateStrByDate(d));
-  };
-  const goNextWeek = () => {
-    const d = toSaigonDate(weekRefDate);
-    d.setDate(d.getDate() + 7);
-    setWeekRefDate(getTodayDateStrByDate(d));
-  };
-  const goThisWeek = () => setWeekRefDate(getTodayDateStr());
-
-  const openAbsenceModal = (slot: ScheduleSlot) => {
+  const openAbsenceModal = (slot: ScheduleSlotWithClassName) => {
     setAbsenceSlot(slot);
     setAbsenceReason('');
   };
@@ -189,7 +113,7 @@ export default function StudentSchedulePage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Huỷ buổi thất bại');
       toast.success('Đã huỷ buổi lẻ.');
-      await loadSchedule();
+      await Promise.all([loadSchedule(), refreshSessionState()]);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Lỗi kết nối mạng.');
     } finally {
@@ -223,8 +147,8 @@ export default function StudentSchedulePage() {
       } else {
         toast.error(data.error || 'Gửi đơn thất bại.');
       }
-    } catch (e: any) {
-      toast.error(e.message || 'Lỗi kết nối mạng.');
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Lỗi kết nối mạng.');
     } finally {
       setRequestSubmitting(false);
     }
@@ -236,7 +160,7 @@ export default function StudentSchedulePage() {
     () => buildTicksBetween(bounds.startMinutes, bounds.endMinutes, 30),
     [bounds.startMinutes, bounds.endMinutes]
   );
-  const PX_PER_MINUTE = 1;
+  const PX_PER_MINUTE = 1.75;
   const WEEK_ROW_HEIGHT_PX = (bounds.endMinutes - bounds.startMinutes) * PX_PER_MINUTE;
   const minuteToTopPx = (minutes: number): number =>
     (Math.min(Math.max(minutes, bounds.startMinutes), bounds.endMinutes) - bounds.startMinutes) *
@@ -252,13 +176,14 @@ export default function StudentSchedulePage() {
         />
 
         <main className="p-4 sm:p-6 max-w-content mx-auto w-full space-y-5">
+          {failed && <p role="alert">Chưa cập nhật được lịch học. Hệ thống đang thử lại.</p>}
           {/* Thanh tổng quan & nút chuyển tới lớp học */}
           <Card padded className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div>
               <h3 className="text-[15px] font-bold text-foreground">
-                Tổng số buổi học trong kỳ:{' '}
+                Tổng số buổi học trong tuần{' '}
                 <span className="text-primary text-base font-extrabold tabular">
-                  {slots.length}
+                  {weekSlots.length}
                 </span>{' '}
                 buổi
               </h3>
@@ -326,12 +251,12 @@ export default function StudentSchedulePage() {
               <div className="h-6 w-48 bg-muted rounded-field animate-pulse" />
               <div className="h-64 bg-muted rounded-field animate-pulse" />
             </Card>
-          ) : slots.length === 0 ? (
+          ) : failed && !data ? null : weekSlots.length === 0 ? (
             <Card padded>
               <EmptyState
                 icon={<CalendarDays size={32} />}
-                title="Chưa có lịch học nào trong kỳ này"
-                description="Hệ thống chưa ghi nhận lịch học của bạn. Bạn có thể tra cứu và đăng ký ca học phù hợp."
+                title="Chưa có lịch học trong tuần này"
+                description="Chuyển tuần hoặc xem các ca học đang mở."
                 action={
                   <LinkButton href="/student/classes" variant="primary" icon={<BookOpen size={15} />}>
                     Đăng ký ca học ngay
@@ -357,7 +282,7 @@ export default function StudentSchedulePage() {
                   <div className="flex border-b border-line bg-muted/40">
                     <div className="w-14 shrink-0 border-r border-line" />
                     {weekDates.map((d) => {
-                      const isToday = d === getTodayDateStr();
+                      const isToday = d === todayStr;
                       return (
                         <div
                           key={d}
@@ -399,7 +324,7 @@ export default function StudentSchedulePage() {
 
                     {/* 7 cột ngày */}
                     {weekDates.map((d) => {
-                      const isToday = d === getTodayDateStr();
+                      const isToday = d === todayStr;
                       const daySlots = weekSlots.filter((s) => s.date === d);
                       return (
                         <div
@@ -437,22 +362,20 @@ export default function StudentSchedulePage() {
                             {layoutDaySlots(daySlots).map(({ slot, startMin, endMin, isOvernight, column, columnCount }) => {
                               // Với học viên, hai lớp của chính mình trùng giờ luôn là vấn đề cần xử lý
                               const hasConflict = columnCount > 1;
-                              const cls = classMap.get(slot.classId);
                               const isBooking = slot.source === 'booking';
-                              const meetingLink = slot.meetingLink || cls?.meetingLink;
+                              const meetingLink = slot.meetingLink;
                               const topPx = minuteToTopPx(startMin);
                               const rawHeightPx = minuteToTopPx(endMin) - topPx;
-                              const isShortSlot = rawHeightPx < 160;
                               // CTA điểm danh chỉ có ý nghĩa với buổi hôm nay.
-                              const checkin = slot.date === todayStr ? checkinState(slot) : null;
-                              const heightPx = Math.max(rawHeightPx, isShortSlot ? 160 : 36);
+                              const checkin = slot.date === todayStr || sessionState?.todaySessions.some((s) => s.id === slot.id) ? checkinState(slot) : null;
+                              const heightPx = Math.max(rawHeightPx - 2, 32);
                               const widthPct = 100 / columnCount;
 
                               return (
                                 <div
                                   key={slot.id}
                                   className={cn(
-                                    'absolute rounded-field border border-primary/30 bg-card p-2 shadow-soft hover:shadow-pop transition overflow-hidden flex flex-col justify-between',
+                                    'absolute rounded-field border border-primary/30 bg-card p-2 shadow-soft hover:shadow-pop transition overflow-y-auto flex flex-col justify-between',
                                     hasConflict && 'ring-2 ring-warning border-warning'
                                   )}
                                   style={{
@@ -470,7 +393,7 @@ export default function StudentSchedulePage() {
                                         className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-pill bg-primary-soft text-primary-ink truncate max-w-[80px] hover:bg-primary hover:text-white transition cursor-pointer"
                                         title="Bấm để xem thông tin lớp"
                                       >
-                                        {slot.classId}
+                                        {slot.shiftId ? 'Ca ' + slot.shiftId : 'Chi tiết'}
                                       </button>
                                       {isOvernight && (
                                         <Badge tone="warning" className="text-[9px] px-1 py-0">
@@ -493,14 +416,15 @@ export default function StudentSchedulePage() {
                                     </div>
                                     <div
                                       onClick={() => setSelectedClassForModal({ classId: slot.classId, slot })}
-                                      className="text-[12px] font-bold text-foreground leading-tight mt-0.5 truncate cursor-pointer hover:text-primary hover:underline transition"
+                                      className="text-[12px] font-bold text-foreground leading-tight mt-0.5 break-words cursor-pointer hover:text-primary hover:underline transition"
                                       title="Bấm để xem thông tin lớp"
                                     >
-                                      {cls?.name || slot.classId}
+                                      {slot.className || slot.classId}
                                     </div>
+                                    {slot.teacherName && <p className="text-[11px] text-muted-foreground">{slot.teacherName}</p>}
                                   </div>
 
-                                  <div className="flex-1 min-h-0 overflow-hidden space-y-0.5 mt-1 pt-1 border-t border-line/60">
+                                  <div className="shrink-0 space-y-0.5 mt-1 pt-1 border-t border-line/60">
                                     {meetingLink ? (
                                       <a
                                         href={meetingLink}
@@ -606,7 +530,7 @@ export default function StudentSchedulePage() {
           title="Xin vắng mặt"
           description={
             absenceSlot
-              ? (classMap.get(absenceSlot.classId)?.name || absenceSlot.classId) + ' - ' + absenceSlot.date + ' (' + absenceSlot.startTime + ' - ' + absenceSlot.endTime + ')'
+              ? (absenceSlot.className || absenceSlot.classId) + ' - ' + absenceSlot.date + ' (' + absenceSlot.startTime + ' - ' + absenceSlot.endTime + ')'
               : undefined
           }
           size="sm"
@@ -621,7 +545,7 @@ export default function StudentSchedulePage() {
               <div className="rounded-field bg-muted border border-line p-3 text-[13px] space-y-1.5">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-muted-foreground">Lớp</span>
-                  <span className="font-semibold">{absenceSlot.classId}</span>
+                  <span className="font-semibold">{absenceSlot.className || absenceSlot.classId}</span>
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-muted-foreground">Buổi học</span>

@@ -2,7 +2,7 @@ import { AppNotification } from '@/types/notification';
 import { User } from '@/types/auth';
 import { Student } from '@/types/student';
 import { Teacher } from '@/types/teacher';
-import { ClassEntity, ClassSection } from '@/types/classroom';
+import { ClassEntity, ClassSection, EnrollmentUpdate } from '@/types/classroom';
 import { ScheduleSlot, ClassRequest, TimeShift, StudentSlotSwap } from '@/types/schedule';
 import { AttendanceRecord } from '@/types/attendance';
 import { TuitionInvoice, PayrollRecord } from '@/types/finance';
@@ -148,6 +148,8 @@ export interface IRepository {
   createClassSection(section: ClassSection): Promise<ClassSection>;
   updateClassSection(section: ClassSection): Promise<ClassSection>;
   deleteClassSection(id: string): Promise<boolean>;
+  saveStudentSchedule(update: EnrollmentUpdate): Promise<void>;
+
   addStudentToSection(sectionId: string, studentId: string, scheduleDays?: number[]): Promise<void>;
   removeStudentFromSection(sectionId: string, studentId: string): Promise<void>;
   /** Thứ riêng học sinh đã chọn trong từng ca: sectionId -> scheduleDays (rỗng = theo ca). */
@@ -177,8 +179,10 @@ export interface IRepository {
 
   // Attendance
   getAttendanceBySlotId(slotId: string): Promise<AttendanceRecord[]>;
-  getAttendanceByStudentId(studentId: string): Promise<AttendanceRecord[]>;
+  getAttendanceByStudentId(studentId: string, range?: { from: string; to: string }): Promise<AttendanceRecord[]>;
   getAttendanceByClassId(classId: string): Promise<AttendanceRecord[]>;
+  /** Chỉ thêm lần đầu cho cặp buổi/học viên, trả false khi đã có điểm danh. */
+  insertStudentCheckin(record: AttendanceRecord): Promise<boolean>;
   saveAttendanceRecord(record: AttendanceRecord): Promise<AttendanceRecord>;
   saveAttendanceBatch(records: AttendanceRecord[]): Promise<AttendanceRecord[]>;
 

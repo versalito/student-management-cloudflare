@@ -195,7 +195,7 @@ export function QuickClassModal({ classId, slot, onClose }: QuickClassModalProps
                 <UserCheck size={13} className="text-primary" /> Giáo viên phụ trách
               </div>
               <p className="font-bold text-foreground">
-                {teacherName || classData.teacherId || 'Chưa phân công'}
+                {slot?.teacherName || teacherName || classData.teacherId || 'Chưa phân công'}
               </p>
             </div>
 
