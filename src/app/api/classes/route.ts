@@ -122,7 +122,6 @@ export async function PUT(request: Request) {
       scheduleDays,
       isRecurring,
       status,
-      tuitionFee,
       meetingLink,
     } = body;
     const actorId = auth.user.id;
@@ -138,7 +137,7 @@ export async function PUT(request: Request) {
 
     const cls = { ...stored };
     // Giáo viên chỉ được "nhận" lớp cũ chưa có ca học (chưa phân công), và chỉ
-    // gán cho chính mình. Mọi thay đổi khác (tên, học phí, giờ, đổi GV) là quyền
+    // gán cho chính mình. Mọi thay đổi khác (tên, giờ, đổi GV) là quyền
     // quản trị — trước đây teacher/schedule gọi vào đây và luôn nhận 403.
     if (auth.user.role === 'TEACHER') {
       const isUnassigned =
@@ -147,7 +146,6 @@ export async function PUT(request: Request) {
         teacherId === auth.user.id &&
         name === undefined &&
         subject === undefined &&
-        tuitionFee === undefined &&
         shiftId === undefined &&
         startTime === undefined &&
         endTime === undefined &&
@@ -175,7 +173,6 @@ export async function PUT(request: Request) {
 
     if (name !== undefined) cls.name = name.trim();
     if (subject !== undefined) cls.subject = subject.trim();
-    if (tuitionFee !== undefined) cls.tuitionFee = Number(tuitionFee);
 
     if (teacherId && teacherId !== oldTeacherId) {
       newTeacher = await repo.getTeacherById(teacherId);
@@ -420,7 +417,6 @@ export async function POST(request: Request) {
       endTime = '20:30',
       scheduleDays = [2, 4, 6],
       isRecurring = true,
-      tuitionFee = 1500000,
       meetingLink = '',
       autoGenerateSchedule = true,
       generateMonths = 3,
@@ -461,7 +457,7 @@ export async function POST(request: Request) {
       endTime: parsedEndTime,
       scheduleDays: Array.isArray(scheduleDays) ? scheduleDays.map(Number) : [2, 4, 6],
       isRecurring: parsedIsRecurring,
-      tuitionFee: Number(tuitionFee) || 0,
+      tuitionFee: 0, // Cột cũ bắt buộc trong DB. Học phí được quản lý theo hóa đơn.
       meetingLink: meetingLink?.trim() || '',
       studentIds: [],
       status: 'Đang mở' as const,

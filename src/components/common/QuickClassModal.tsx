@@ -9,7 +9,6 @@ import {
   GraduationCap,
   Users,
   Video,
-  DollarSign,
   UserCheck,
   CheckCircle2,
   CalendarDays,
@@ -189,7 +188,7 @@ export function QuickClassModal({ classId, slot, onClose }: QuickClassModalProps
           )}
 
           {/* Lưới thông tin lớp */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+          <div className="grid grid-cols-1 gap-3 text-sm">
             <div className="p-3 rounded-card border border-line bg-card space-y-1">
               <div className="text-[11px] font-medium text-muted-foreground flex items-center gap-1">
                 <UserCheck size={13} className="text-primary" /> Giáo viên phụ trách
@@ -200,15 +199,6 @@ export function QuickClassModal({ classId, slot, onClose }: QuickClassModalProps
             </div>
 
             <div className="p-3 rounded-card border border-line bg-card space-y-1">
-              <div className="text-[11px] font-medium text-muted-foreground flex items-center gap-1">
-                <DollarSign size={13} className="text-primary" /> Học phí khóa học
-              </div>
-              <p className="font-bold text-foreground tabular">
-                {Number(classData.tuitionFee || 0).toLocaleString('vi-VN')} đ
-              </p>
-            </div>
-
-            <div className="p-3 rounded-card border border-line bg-card space-y-1 sm:col-span-2">
               <div className="text-[11px] font-medium text-muted-foreground flex items-center gap-1">
                 <Calendar size={13} className="text-primary" /> Lịch học định kỳ trong tuần
               </div>
@@ -222,7 +212,7 @@ export function QuickClassModal({ classId, slot, onClose }: QuickClassModalProps
               </p>
             </div>
 
-            <div className="p-3 rounded-card border border-line bg-card space-y-1 sm:col-span-2">
+            <div className="p-3 rounded-card border border-line bg-card space-y-1">
               <div className="text-[11px] font-medium text-muted-foreground flex items-center gap-1">
                 <Video size={13} className="text-primary" /> Phòng học trực tuyến
               </div>

@@ -87,7 +87,6 @@ export default function AdminClassesPage() {
     endTime: '20:30',
     scheduleDays: [2, 4, 6] as number[],
     isRecurring: true,
-    tuitionFee: 1500000,
     meetingLink: '',
     autoGenerateSchedule: true,
     generateMonths: 3,
@@ -174,7 +173,6 @@ export default function AdminClassesPage() {
     startTime: '',
     endTime: '',
     scheduleDays: [] as number[],
-    tuitionFee: 0,
     meetingLink: '',
   });
 
@@ -264,7 +262,6 @@ export default function AdminClassesPage() {
           endTime: '20:30',
           scheduleDays: [2, 4, 6],
           isRecurring: true,
-          tuitionFee: 1500000,
           meetingLink: '',
           autoGenerateSchedule: true,
           generateMonths: 3,
@@ -661,7 +658,7 @@ export default function AdminClassesPage() {
       status: cls.status, isRecurring: cls.isRecurring !== false, shiftId: cls.shiftId || 1,
       startTime: getClassTimeRange(cls, shifts).startTime,
       endTime: getClassTimeRange(cls, shifts).endTime,
-      scheduleDays: [...cls.scheduleDays], tuitionFee: cls.tuitionFee || 0,
+      scheduleDays: [...cls.scheduleDays],
       meetingLink: cls.meetingLink || '',
     });
   };
@@ -2176,16 +2173,6 @@ export default function AdminClassesPage() {
                 <Select value={editForm.status} onChange={e => setEditForm({ ...editForm, status: e.target.value as ClassEntity['status'] })}>
                   {(['Đang mở', 'Sắp khai giảng', 'Đã kết thúc'] as const).map(status => <option key={status}>{status}</option>)}
                 </Select>
-              </Field>
-              <Field label="Học phí (VND)">
-                <Input
-                  type="number" min="0" required
-                  value={editForm.tuitionFee}
-                  onChange={(e) =>
-                    setEditForm({ ...editForm, tuitionFee: Number(e.target.value) || 0 })
-                  }
-                  className="font-mono font-bold"
-                />
               </Field>
               <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={editForm.isRecurring}

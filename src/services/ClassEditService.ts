@@ -13,7 +13,6 @@ export function invalidClassFields(input: Partial<ClassEntity>) {
   if (days !== undefined && (!Array.isArray(days) || !days.length || new Set(days).size !== days.length ||
     days.some(d => !Number.isInteger(d) || d < 2 || d > 8))) return 'Cần chọn thứ học hợp lệ.';
   if (input.shiftId !== undefined && (!Number.isInteger(input.shiftId) || input.shiftId < 1)) return 'Ca học không hợp lệ.';
-  if (input.tuitionFee !== undefined && (!Number.isFinite(input.tuitionFee) || input.tuitionFee < 0)) return 'Học phí không hợp lệ.';
   if (input.status !== undefined && !['Đang mở', 'Sắp khai giảng', 'Đã kết thúc'].includes(input.status)) return 'Trạng thái lớp không hợp lệ.';
   if (input.isRecurring !== undefined && typeof input.isRecurring !== 'boolean') return 'Chế độ định kỳ không hợp lệ.';
   if (input.meetingLink && !/^https?:\/\/[^\s]+$/i.test(input.meetingLink)) return 'Liên kết phòng học không hợp lệ.';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { repo } from '@/repositories';
-import { PUT as editClass, GET as list } from '@/app/api/classes/route';
+import { POST as createClass, PUT as editClass, GET as list } from '@/app/api/classes/route';
 import { PUT as editSection } from '@/app/api/classes/sections/route';
 import { authed, teacherUser } from './helpers/auth';
 import type { ScheduleSlot } from '@/types/schedule';
@@ -13,13 +13,14 @@ test('lưu thông tin lớp không sinh lịch và không ghi đè ca', async t 
   const write = t.mock.method(repo, 'updateScheduleSlotsBatch');
   const create = t.mock.method(repo, 'createScheduleSlotsBatch');
   const sections = await repo.getClassSections('CLS01');
+  const previousFee = (await repo.getClassById('CLS01'))?.tuitionFee;
   const res = await editClass(put({ classId: 'CLS01', status: 'Sắp khai giảng', isRecurring: false,
     name: 'Hình họa', tuitionFee: 350000 }));
   assert.equal(res.status, 200);
   const cls = await repo.getClassById('CLS01');
   assert.equal(cls?.status, 'Sắp khai giảng');
   assert.equal(cls?.isRecurring, false);
-  assert.equal(cls?.tuitionFee, 350000);
+  assert.equal(cls?.tuitionFee, previousFee);
   assert.deepEqual(await repo.getClassSections('CLS01'), sections);
   assert.equal(write.mock.callCount() + create.mock.callCount(), 0);
   const data = await (await list(authed(url + '?includeSections=true'))).json();
@@ -27,8 +28,20 @@ test('lưu thông tin lớp không sinh lịch và không ghi đè ca', async t 
   assert.equal(data.sections[0].studentIds, undefined);
 });
 
+test('tạo lớp không gán học phí mặc định, kể cả khi giao diện cũ gửi kèm số tiền', async () => {
+  for (const tuitionFee of [undefined, 1500000]) {
+    const response = await createClass(authed(url, { method: 'POST', body: JSON.stringify({
+      name: 'Lớp vẽ', subject: 'Vẽ', teacherId: 'GV001', isRecurring: false,
+      autoGenerateSchedule: false, tuitionFee,
+    }) }));
+    assert.ok(response.ok);
+    const data = await response.json();
+    assert.equal((await repo.getClassById(data.class.id))?.tuitionFee, 0);
+  }
+});
+
 test('từ chối trường sai và giáo viên đổi trạng thái lớp', async () => {
-  for (const bad of [{ tuitionFee: -1 }, { status: 'test' }, { name: '  ' }, { scheduleDays: [9] },
+  for (const bad of [{ status: 'test' }, { name: '  ' }, { scheduleDays: [9] },
     { startTime: '09:00', endTime: '09:00' }, { meetingLink: 'invalid' }]) {
     assert.equal((await editClass(put({ classId: 'CLS01', ...bad }))).status, 400);
   }
