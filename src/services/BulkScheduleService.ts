@@ -13,6 +13,7 @@ export interface BulkGenerateParams {
   startTime?: string;
   endTime?: string;
   scheduleDays?: number[];
+  onlySectionId?: string;
   overwriteExisting?: boolean;
   actorId?: string;
   /** Chỉ tính toán và trả về kế hoạch, không ghi gì xuống cơ sở dữ liệu. */
@@ -157,6 +158,7 @@ export class BulkScheduleService {
         const sections = sectionsByClass.get(cls.id) || [];
 
         for (const section of sections) {
+          if (params.onlySectionId && params.onlySectionId !== section.id) continue;
           // Override lịch (quick schedule) áp cho mọi ca; ngược lại ưu tiên thứ của ca, fallback về lớp.
           const sectionDays = overrideScheduleDays && overrideScheduleDays.length > 0
             ? overrideScheduleDays
