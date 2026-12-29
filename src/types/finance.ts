@@ -27,8 +27,8 @@ export interface PayrollRecord {
   month: string; // "2026-09"
   totalSlots: number; // Số ca dạy đã hoàn thành
   totalHours: number; // Tổng số giờ
-  hourlyRate: number; // Đơn giá mỗi giờ
-  grossSalary: number; // Lương gộp = totalHours * hourlyRate
+  hourlyRate: number; // Tên cột cũ: đơn giá đ/ca tại lúc tính/chốt kỳ
+  grossSalary: number; // Lương gộp = totalSlots * đơn giá đ/ca
   bonus: number; // Thưởng chuyên cần, hỗ trợ
   deduction: number; // Giảm trừ
   netSalary: number; // Thực nhận = grossSalary + bonus - deduction

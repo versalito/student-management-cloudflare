@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { repo } from '@/repositories';
 import { ShiftService } from '@/services/ShiftService';
-import { ConflictEngine } from '@/services/ConflictEngine';
+import { ClassDayIndex } from '@/services/ConflictEngine';
 import { authenticate } from '@/lib/auth/session';
+import type { ScheduleSlot } from '@/types/schedule';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,7 +11,6 @@ export async function POST(request: Request) {
   const auth = await authenticate(request, ['ADMIN']);
   if (auth.response) return auth.response;
   const actorId = auth.user.id;
-  const actorName = auth.user.name;
 
   try {
     const body = await request.json();
@@ -40,22 +40,25 @@ export async function POST(request: Request) {
       }
     }
 
-    const allSlots = await repo.getAllScheduleSlots();
-    const targetSlots = allSlots.filter(
-      s => s.classId === classId && s.date >= fromDate && s.status !== 'Đã hủy'
-    );
+    // Một lượt đọc (đủ cột, đủ trang) cho cả kiểm tra trùng lẫn ghi lại; xung đột
+    // chỉ xét trong cùng lớp nên không cần đọc buổi của lớp khác.
+    const classSlots = await repo.getScheduleSlotsForUpdate({ classId, dateFrom: fromDate });
+    // Buổi đã hoàn thành là căn cứ tính lương: không đổi giáo viên/giờ.
+    const targetSlots = classSlots.filter(s => s.status !== 'Đã hủy' && s.status !== 'Đã hoàn thành');
+    const protectedCount = classSlots.filter(s => s.status === 'Đã hoàn thành').length;
 
     if (targetSlots.length === 0) {
       return NextResponse.json({
         success: true,
         updatedCount: 0,
+        protectedCount,
         message: 'Không tìm thấy ca học nào phù hợp để cập nhật',
         updatedSlots: [],
       });
     }
 
-    const conflictEngine = new ConflictEngine(repo);
-    const updatedSlots = [];
+    const index = new ClassDayIndex(classSlots);
+    const updatedSlots: ScheduleSlot[] = [];
     const conflictErrors = [];
 
     for (const slot of targetSlots) {
@@ -69,7 +72,7 @@ export async function POST(request: Request) {
       };
 
       // Kiểm tra xung đột lịch học trước khi cập nhật
-      const conflictCheck = await conflictEngine.checkScheduleConflict(updatedSlot, slot.id);
+      const conflictCheck = index.conflicts(updatedSlot, slot.id);
       if (conflictCheck.hasConflict) {
         conflictErrors.push({
           slotId: slot.id,
@@ -79,9 +82,11 @@ export async function POST(request: Request) {
         continue;
       }
 
-      const saved = await repo.updateScheduleSlot(updatedSlot);
-      updatedSlots.push(saved);
+      index.replace(slot, updatedSlot);
+      updatedSlots.push(updatedSlot);
     }
+
+    await repo.updateScheduleSlotsBatch(updatedSlots);
 
     // Ghi AuditLog
     await repo.addAuditLog({
@@ -91,20 +96,22 @@ export async function POST(request: Request) {
       userRole: 'ADMIN',
       targetResource: 'SCHEDULE',
       targetId: classId,
-      details: `Thay đổi lịch từ ngày ${fromDate} về sau cho lớp ${classId}: đã cập nhật ${updatedSlots.length}/${targetSlots.length} ca.${targetShift ? ` Ca mới: ${targetShift.name}.` : ''}${targetTeacherId ? ` GV mới: ${targetTeacherId}.` : ''}`,
+      details: `Thay đổi lịch từ ngày ${fromDate} về sau cho lớp ${classId}: đã cập nhật ${updatedSlots.length}/${targetSlots.length} ca.${targetShift ? ` Ca mới: ${targetShift.name}.` : ''}${targetTeacherId ? ` GV mới: ${targetTeacherId}.` : ''}${protectedCount ? ` Giữ nguyên ${protectedCount} ca đã hoàn thành.` : ''}`,
     });
 
     return NextResponse.json({
       success: true,
       updatedCount: updatedSlots.length,
       totalMatched: targetSlots.length,
+      protectedCount,
       conflicts: conflictErrors,
-      message: `Đã cập nhật thành công ${updatedSlots.length}/${targetSlots.length} ca học từ ngày ${fromDate}`,
+      message: `Đã cập nhật thành công ${updatedSlots.length}/${targetSlots.length} ca học từ ngày ${fromDate}` +
+        (protectedCount ? `; giữ nguyên ${protectedCount} ca đã hoàn thành` : ''),
       updatedSlots,
     });
-  } catch (err: any) {
+  } catch (err) {
     return NextResponse.json(
-      { success: false, error: err?.message || 'Lỗi xử lý thay đổi lịch từ nay về sau' },
+      { success: false, error: err instanceof Error ? err.message : 'Lỗi xử lý thay đổi lịch từ nay về sau' },
       { status: 500 }
     );
   }

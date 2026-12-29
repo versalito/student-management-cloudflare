@@ -366,7 +366,8 @@ export function generateSeedData() {
     const slots = scheduleSlots.filter(s => s.teacherId === tc.id && s.status === 'Đã hoàn thành');
     const totalSlots = slots.length;
     const totalHours = totalSlots * 2;
-    const grossSalary = totalHours * tc.hourlyRate;
+    // Lương tính theo ca (đ/ca), cùng công thức với TuitionPayrollService.
+    const grossSalary = totalSlots * tc.hourlyRate;
     const bonus = totalSlots >= 12 ? 1000000 : 500000;
     const deduction = 0;
     const netSalary = grossSalary + bonus - deduction;

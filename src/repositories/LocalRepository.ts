@@ -373,6 +373,11 @@ export class LocalRepository implements IRepository {
     return section;
   }
 
+  public async createClassSections(sections: ClassSection[]): Promise<ClassSection[]> {
+    for (const section of sections) await this.createClassSection(section);
+    return sections;
+  }
+
   public async updateClassSection(section: ClassSection): Promise<ClassSection> {
     bumpReferenceVersion(REFERENCE_CACHE_SCOPE);
     this.classSections.set(section.id, { ...section });
@@ -543,6 +548,21 @@ export class LocalRepository implements IRepository {
     bumpReferenceVersion(REFERENCE_CACHE_SCOPE);
     await this.getAllTimeShifts();
     return this.timeShifts.delete(id);
+  }
+
+  public async getScheduleSlotsForUpdate(query: ScheduleSlotQuery): Promise<ScheduleSlot[]> {
+    const sectionIds = query.sectionIds ? new Set(query.sectionIds) : null;
+    return Array.from(this.scheduleSlots.values()).filter(slot =>
+      (!query.date || slot.date === query.date) &&
+      (!query.dateFrom || slot.date >= query.dateFrom) &&
+      (!query.dateTo || slot.date <= query.dateTo) &&
+      (!query.ids || query.ids.includes(slot.id)) &&
+      (!query.classId || slot.classId === query.classId) &&
+      (!query.classIds || query.classIds.includes(slot.classId)) &&
+      (!query.teacherId || slot.teacherId === query.teacherId) &&
+      (!sectionIds || (!!slot.sectionId && sectionIds.has(slot.sectionId))) &&
+      (!query.excludeCancelled || slot.status !== 'Đã hủy')
+    ).map(slot => ({ ...slot }));
   }
 
   public async getScheduleSlotById(id: string): Promise<ScheduleSlot | null> {

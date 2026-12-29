@@ -1,5 +1,6 @@
 import { IRepository } from '@/repositories/IRepository';
 import { Student, Teacher } from '@/types';
+import { DEFAULT_SESSION_RATE } from '@/utils/teacherPay';
 
 export interface ReconcileResult {
   studentsCreated: string[];
@@ -53,8 +54,8 @@ export class ProfileReconcileService {
           name: user.name,
           phone: '0901234567',
           specialty: 'Bộ môn chung',
-          hourlyRate: 300000,
-          ratePerSession: 250000,
+          hourlyRate: DEFAULT_SESSION_RATE,
+          ratePerSession: DEFAULT_SESSION_RATE,
           status: 'Đang dạy',
           assignedClassIds: [],
           createdAt: new Date().toISOString(),

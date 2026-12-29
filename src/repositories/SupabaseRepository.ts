@@ -197,6 +197,9 @@ export class SupabaseRepository implements IRepository {
   public getAllClassSections(): Promise<ClassSection[]> {
     return this.classes.getAllClassSections();
   }
+  public createClassSections(sections: ClassSection[]): Promise<ClassSection[]> {
+    return this.classes.createClassSections(sections);
+  }
   public createClassSection(section: ClassSection): Promise<ClassSection> {
     return this.classes.createClassSection(section);
   }
@@ -252,6 +255,9 @@ export class SupabaseRepository implements IRepository {
   }
   public deleteTimeShift(id: number): Promise<boolean> {
     return this.schedules.deleteTimeShift(id);
+  }
+  public getScheduleSlotsForUpdate(query: ScheduleSlotQuery): Promise<ScheduleSlot[]> {
+    return this.schedules.getScheduleSlotsForUpdate(query);
   }
   public getScheduleSlotById(id: string): Promise<ScheduleSlot | null> {
     return this.schedules.getScheduleSlotById(id);

@@ -2,6 +2,7 @@ import { repo } from '@/repositories';
 import { NextResponse } from 'next/server';
 import { AuthService } from '@/services/AuthService';
 import { authenticate } from '@/lib/auth/session';
+import { DEFAULT_SESSION_RATE } from '@/utils/teacherPay';
 
 export const dynamic = 'force-dynamic';
 
@@ -171,8 +172,8 @@ export async function POST(request: Request) {
             name: newUser.name,
             phone: body.phone || '0901234567',
             specialty: body.specialty || 'Bộ môn chung',
-            hourlyRate: 300000,
-            ratePerSession: 250000,
+            hourlyRate: DEFAULT_SESSION_RATE,
+            ratePerSession: DEFAULT_SESSION_RATE,
             status: 'Đang dạy' as const,
             assignedClassIds: [],
             createdAt: new Date().toISOString(),

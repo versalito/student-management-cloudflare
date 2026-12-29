@@ -4,7 +4,7 @@ import type { ClassEntity, ClassSection } from '../src/types/classroom';
 import { overlapsWeekday } from '@/utils/weeklyOverlap';
 import {
   enrolledDays, groupChoices, sectionHours, weeklyRows,
-} from '../src/app/student/classes/weeklySchedule';
+} from '../src/utils/weeklySchedule';
 
 const cls: ClassEntity = {
   id: 'cls', name: 'Hình họa', subject: 'Vẽ', teacherId: 't', studentIds: [],

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Header } from '@/components/common/Header';
 import { RoleGuard } from '@/components/common/RoleGuard';
 import { Teacher } from '@/types/teacher';
+import { DEFAULT_SESSION_RATE, MAX_SESSION_RATE, hasRateMismatch, sessionRate } from '@/utils/teacherPay';
 import { DataTable, Pager, Column } from '@/components/ui/DataTable';
 import { SegmentedControl, TabItem } from '@/components/ui/Tabs';
 import { SearchInput } from '@/components/ui/SearchInput';
@@ -50,7 +51,7 @@ export default function AdminTeachersPage() {
     id: '',
     name: '',
     specialty: '',
-    hourlyRate: 350000,
+    ratePerSession: DEFAULT_SESSION_RATE,
     phone: '',
     bio: '',
     status: 'Đang dạy' as 'Đang dạy' | 'Nghỉ phép',
@@ -100,7 +101,7 @@ export default function AdminTeachersPage() {
       id: tc.id,
       name: tc.name,
       specialty: tc.specialty,
-      hourlyRate: tc.hourlyRate || 350000,
+      ratePerSession: sessionRate(tc),
       phone: tc.phone || '',
       bio: tc.bio || '',
       status: tc.status === 'Đang dạy' ? 'Đang dạy' : 'Nghỉ phép',
@@ -125,6 +126,7 @@ export default function AdminTeachersPage() {
       const data = await res.json();
       if (res.ok) {
         toast.success(data.message || 'Cập nhật giáo viên thành công');
+        if (data.warning) toast.info(data.warning);
         setShowEditSheet(false);
         await loadTeachers();
       } else {
@@ -221,7 +223,7 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
     const active = teachers.filter((t) => t.status === 'Đang dạy').length;
     const paused = teachers.length - active;
     const avgRate = teachers.length > 0
-      ? Math.round(teachers.reduce((s, t) => s + (t.hourlyRate || 0), 0) / teachers.length)
+      ? Math.round(teachers.reduce((s, t) => s + sessionRate(t), 0) / teachers.length)
       : 0;
 
     return {
@@ -286,13 +288,18 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
       ),
     },
     {
-      key: 'hourlyRate',
-      header: 'Đơn giá giờ dạy',
+      key: 'ratePerSession',
+      header: 'Đơn giá mỗi ca',
       className: 'tabular',
       render: (row) => (
         <span className="font-semibold text-foreground text-[13px] tabular">
-          {money(row.hourlyRate)}
-          <span className="text-[11px] text-muted-foreground font-normal"> /giờ</span>
+          {money(sessionRate(row))}
+          <span className="text-[11px] text-muted-foreground font-normal"> /ca</span>
+          {hasRateMismatch(row) && (
+            <span title={`Dữ liệu cũ còn mức ${money(row.hourlyRate)}. Lưu lại đơn giá để thống nhất.`}>
+              <Badge tone="warning" className="ml-1">Cần xác nhận</Badge>
+            </span>
+          )}
         </span>
       ),
     },
@@ -378,7 +385,7 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
               tone="warning"
             />
             <StatCard
-              label="Đơn giá giờ bình quân"
+              label="Đơn giá bình quân mỗi ca"
               value={money(stats.avgRate)}
               icon={<Coins size={20} />}
               tone="info"
@@ -452,8 +459,8 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
                     <span className="font-semibold text-foreground">{row.specialty}</span>
                   </div>
                   <div>
-                    <span className="text-muted-foreground block text-[11px]">Đơn giá giờ</span>
-                    <span className="font-semibold text-foreground tabular">{money(row.hourlyRate)}</span>
+                    <span className="text-muted-foreground block text-[11px]">Đơn giá mỗi ca</span>
+                    <span className="font-semibold text-foreground tabular">{money(sessionRate(row))}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[11px]">Điện thoại</span>
@@ -560,13 +567,16 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
                   onChange={(e) => setEditFormData({ ...editFormData, phone: e.target.value })}
                 />
               </Field>
-              <Field label="Đơn giá giờ dạy (VNĐ)" required>
+              <Field label="Đơn giá mỗi ca (đ/ca)" required
+                hint="Áp dụng cho kỳ lương chưa chốt; kỳ đã chốt giữ đơn giá cũ.">
                 <Input
                   type="number"
                   required
-                  step={10000}
-                  value={editFormData.hourlyRate}
-                  onChange={(e) => setEditFormData({ ...editFormData, hourlyRate: Number(e.target.value) })}
+                  min={1}
+                  max={MAX_SESSION_RATE}
+                  step={1}
+                  value={editFormData.ratePerSession}
+                  onChange={(e) => setEditFormData({ ...editFormData, ratePerSession: Number(e.target.value) })}
                 />
               </Field>
             </div>

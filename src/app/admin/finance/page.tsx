@@ -228,7 +228,13 @@ export default function AdminFinanceLedgerPage() {
       key: 'paid',
       header: 'Ca tính lương',
       align: 'center',
-      render: (tc) => <span className="font-semibold text-foreground tabular">{tc.totalSessions} ca</span>,
+      render: (tc) => (
+        <span className="font-semibold text-foreground tabular">
+          {tc.totalSessions} ca
+          {!!tc.mergedSessions && <span className="block text-[11px] text-warning">Gộp {tc.mergedSessions} bản trùng</span>}
+          {!!tc.overlapSessions && <span className="block text-[11px] text-warning">{tc.overlapSessions} ca chồng giờ, cần kiểm tra</span>}
+        </span>
+      ),
     },
     {
       key: 'rate',

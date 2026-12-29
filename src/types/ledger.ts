@@ -17,8 +17,12 @@ export interface TeacherTimesheetSummary {
   scheduledSessions?: number;   // Tổng số ca được xếp trong tháng
   checkedInSessions?: number;   // Số ca giáo viên đã chấm công
   lateSessions?: number;        // Số ca đi muộn
-  ratePerSession: number;
-  totalEarnings: number;
+  ratePerSession: number;       // đ/ca; kỳ đã chốt = đơn giá lúc chốt
+  totalEarnings: number;        // chưa gồm thưởng
+  /** Bản sao (cùng lớp, cùng giáo viên, đúng cùng giờ) chỉ tính một lần. */
+  mergedSessions?: number;
+  /** Buổi vẫn được tính nhưng chồng một phần giờ với buổi khác cùng lớp: cần kiểm tra. */
+  overlapSessions?: number;
   status: 'CHƯA_CHỐT' | 'ĐÃ_CHỐT' | 'ĐÃ_CHI';
 }
 

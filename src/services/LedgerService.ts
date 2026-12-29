@@ -1,5 +1,7 @@
 import { repo } from '../repositories';
 import { ManualExpense, LedgerMonthlySummary, TeacherTimesheetSummary } from '../types/ledger';
+import { overlappingSlots, payableSlots, sessionRate } from '../utils/teacherPay';
+import { isClosedPayroll, monthRange } from './TuitionPayrollService';
 
 export interface LedgerActor {
   id: string;
@@ -73,20 +75,9 @@ export class LedgerService {
     const monthInvoices = allInvoices.filter(inv => (inv.paidDate && inv.paidDate.startsWith(month)) || (inv.dueDate && inv.dueDate.startsWith(month)));
     const totalRevenue = monthInvoices.reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0);
 
-    const teachers = await repo.getAllTeachers();
-    const slots = await repo.getAllScheduleSlots();
-    const monthSlots = slots.filter(s => s.date.startsWith(month));
-
-    let totalTeacherExpense = 0;
-    let totalTeacherSessions = 0;
-
-    teachers.forEach(tc => {
-      const tcSlots = monthSlots.filter(s => s.teacherId === tc.id);
-      const rate = tc.ratePerSession || 250000;
-      const paidSlots = tcSlots.filter(isSessionPayable);
-      totalTeacherSessions += paidSlots.length;
-      totalTeacherExpense += paidSlots.length * rate;
-    });
+    const { timesheets, monthSlots } = await this.buildTimesheets(month);
+    const totalTeacherExpense = timesheets.reduce((sum, t) => sum + t.totalEarnings, 0);
+    const totalTeacherSessions = timesheets.reduce((sum, t) => sum + t.totalSessions, 0);
 
     const manualList = await this.getExpensesByMonth(month);
     const totalManualExpense = manualList.reduce((sum, e) => sum + Number(e.amount), 0);
@@ -109,49 +100,59 @@ export class LedgerService {
   }
 
   public static async getTeacherTimesheets(month: string): Promise<TeacherTimesheetSummary[]> {
-    const teachers = await repo.getAllTeachers();
-    const slots = await repo.getAllScheduleSlots();
-    const monthSlots = slots.filter(s => s.date.startsWith(month));
+    return (await this.buildTimesheets(month)).timesheets;
+  }
 
-    return teachers.map(tc => {
+  /**
+   * Bảng công tháng (chi phí trước thưởng). Kỳ đã chốt lấy số buổi và tiền đã
+   * chốt trong bảng lương để đổi đơn giá sau đó không làm đổi số liệu cũ.
+   */
+  private static async buildTimesheets(month: string) {
+    const [teachers, monthSlots, payrolls] = await Promise.all([
+      repo.getAllTeachers(),
+      repo.getScheduleSlotsForUpdate(monthRange(month)),
+      repo.getAllPayrollRecords(month),
+    ]);
+
+    const timesheets: TeacherTimesheetSummary[] = teachers.map(tc => {
       const tcSlots = monthSlots.filter(s => s.teacherId === tc.id);
-      const rate = tc.ratePerSession || 250000;
       const scheduledSlots = tcSlots.filter(s => s.status !== 'Đã hủy');
       const checkedInSlots = tcSlots.filter(s => !!s.checkinTime);
-      const paidSlots = tcSlots.filter(isSessionPayable);
+      const paidSlots = payableSlots(tcSlots);
       const lateSlots = tcSlots.filter(s => s.checkinStatus === 'Đi muộn');
-      const totalEarnings = paidSlots.length * rate;
-
-      return {
+      const closed = payrolls.find(p => p.teacherId === tc.id && p.month === month && isClosedPayroll(p));
+      const base = {
         teacherId: tc.id,
         teacherName: tc.name,
         month,
-        totalSessions: paidSlots.length,
         scheduledSessions: scheduledSlots.length,
         checkedInSessions: checkedInSlots.length,
         lateSessions: lateSlots.length,
+        mergedSessions: tcSlots.filter(s => s.status === 'Đã hoàn thành').length - paidSlots.length,
+        overlapSessions: overlappingSlots(paidSlots).length,
+      };
+      if (closed) {
+        return {
+          ...base,
+          totalSessions: closed.totalSlots,
+          ratePerSession: closed.totalSlots ? Math.round(closed.grossSalary / closed.totalSlots) : closed.hourlyRate,
+          totalEarnings: closed.grossSalary,
+          status: closed.status === 'Đã thanh toán' ? 'ĐÃ_CHI' as const : 'ĐÃ_CHỐT' as const,
+        };
+      }
+      const rate = sessionRate(tc);
+      return {
+        ...base,
+        totalSessions: paidSlots.length,
         ratePerSession: rate,
-        totalEarnings,
-        status: 'CHƯA_CHỐT' as const
+        totalEarnings: paidSlots.length * rate,
+        status: 'CHƯA_CHỐT' as const,
       };
     });
+    return { timesheets, monthSlots };
   }
 
   public static clearAll(): void {
     this.expenses.clear();
   }
-}
-
-/**
- * Một ca được tính trả lương khi và chỉ khi ca đã được đánh dấu `Đã hoàn thành`.
- *
- * Đây là tiêu chí duy nhất, dùng chung với `TuitionPayrollService`. Không tính
- * theo `checkinTime`: trước đây comment mô tả "chấm công vào ca là đủ" nhưng code
- * thì không làm vậy, và nếu cộng thêm thì một ca sẽ bị tính ở cả hai nơi.
- * `Đã hoàn thành` được ghi bởi luồng giáo viên CHECKOUT hoặc bởi
- * `SlotSettlementService` khi sổ điểm danh của buổi đã kết thúc được lưu.
- */
-function isSessionPayable(slot: { checkinTime?: string; status: string }): boolean {
-  if (slot.status === 'Đã hủy') return false;
-  return slot.status === 'Đã hoàn thành';
 }

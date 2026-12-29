@@ -1,4 +1,4 @@
-import { invalidClassFields, upcomingSlot } from '@/services/ClassEditService';
+import { invalidClassFields, sameTeacherOverlap, upcomingSlot } from '@/services/ClassEditService';
 import { notifyPortal } from '@/services/LiveUpdates';
 import { NextResponse } from 'next/server';
 import { repo } from '@/repositories';
@@ -404,7 +404,7 @@ export async function POST(request: Request) {
   const auth = await authenticate(request, ['ADMIN']);
   if (auth.response) return auth.response;
   const actorId = auth.user.id;
-  const actorName = auth.user.name;
+  let savedClassId: string | undefined;
 
   try {
     const body = await request.json();
@@ -421,6 +421,7 @@ export async function POST(request: Request) {
       autoGenerateSchedule = true,
       generateMonths = 3,
       sections = [],
+      allowDuplicateName = false,
     } = body;
 
     if (!name || !subject || !teacherId) {
@@ -433,13 +434,27 @@ export async function POST(request: Request) {
 
     // Nếu khung giờ gửi lên khớp đúng một ca mẫu thì dùng ca đó; lớp dùng giờ
     // riêng vẫn giữ shift_id để lọc theo ca, nhưng giao diện luôn ưu tiên giờ thật.
-    const shifts = await ShiftService.getAllShifts();
+    const [shifts, allClasses, teachers] = await Promise.all([
+      ShiftService.getAllShifts(), repo.getAllClasses(), repo.getAllTeachers(),
+    ]);
     const matchedShift = shifts.find(
       (s) => s.startTime === parsedStartTime && s.endTime === parsedEndTime
     );
     const resolvedShiftId = matchedShift ? matchedShift.id : Number(shiftId) || 1;
-
-    const allClasses = await repo.getAllClasses();
+    const teacherIds = new Set(teachers.map(t => t.id));
+    if (!teacherIds.has(teacherId)) {
+      return NextResponse.json({ error: 'Không tìm thấy giảng viên phụ trách.' }, { status: 400 });
+    }
+    // Bấm lại sau khi mất phản hồi sẽ tạo thêm lớp cùng tên (nguồn của nhiều dòng
+    // "Room 1 – Học Chì" giống nhau). Phải xác nhận rõ mới tạo lớp trùng tên.
+    const sameName = allClasses.find(c => c.status !== 'Đã kết thúc' &&
+      c.name.trim().toLocaleLowerCase('vi') === String(name).trim().toLocaleLowerCase('vi'));
+    if (sameName && allowDuplicateName !== true) {
+      return NextResponse.json({
+        error: `Đã có lớp "${sameName.name}" (${sameName.id}). Mở lớp đó để thêm ca, hoặc xác nhận tạo thêm lớp cùng tên.`,
+        existingClassId: sameName.id,
+      }, { status: 409 });
+    }
     const maxNum = allClasses.reduce((max, c) => {
       const match = String(c.id || '').match(/^CLS(\d+)$/i);
       return match ? Math.max(max, Number(match[1])) : max;
@@ -463,8 +478,6 @@ export async function POST(request: Request) {
       status: 'Đang mở' as const,
       createdAt: new Date().toISOString(),
     };
-
-    await repo.createClass(newClass);
 
     // Danh sách ca học cần tạo. Ưu tiên ca admin khai báo tường minh (nhiều ca);
     // nếu không có thì tạo 1 ca mặc định kế thừa lịch của lớp.
@@ -491,12 +504,13 @@ export async function POST(request: Request) {
         ];
 
     const createdSections: ClassSection[] = [];
+    const stamp = Date.now().toString().slice(-5);
     for (let i = 0; i < sectionInputs.length; i++) {
       const input = sectionInputs[i];
       const secStart = (input.startTime || parsedStartTime).trim();
       const secEnd = (input.endTime || parsedEndTime).trim();
       const secShiftId = input.shiftId !== undefined ? Number(input.shiftId) : resolvedShiftId;
-      const secId = 'SEC_' + newId + '_' + Date.now().toString().slice(-5) + '_' + i;
+      const secId = 'SEC_' + newId + '_' + stamp + '_' + i;
       const section: ClassSection = {
         id: secId,
         classId: newId,
@@ -511,23 +525,33 @@ export async function POST(request: Request) {
         isActive: true,
         studentIds: [],
       };
-      await repo.createClassSection(section);
+      const error = invalidClassFields(section);
+      if (error) return NextResponse.json({ error: `Ca ${i + 1}: ${error}` }, { status: 400 });
+      if (!teacherIds.has(section.teacherId!)) {
+        return NextResponse.json({ error: `Ca ${i + 1}: không tìm thấy giảng viên ${section.teacherId}.` }, { status: 400 });
+      }
       createdSections.push(section);
     }
+    const overlap = sameTeacherOverlap(createdSections);
+    if (overlap) return NextResponse.json({ error: overlap }, { status: 400 });
 
-    // Cập nhật assignedClassIds cho mọi giảng viên phụ trách các ca của lớp.
-    const sectionTeacherIds = [...new Set(createdSections.map((s) => s.teacherId).filter(Boolean))] as string[];
-    for (const tid of sectionTeacherIds) {
-      const teacher = await repo.getTeacherById(tid);
-      if (teacher) {
-        if (!teacher.assignedClassIds) teacher.assignedClassIds = [];
-        if (!teacher.assignedClassIds.includes(newId)) {
-          teacher.assignedClassIds.push(newId);
-          await repo.updateTeacher(teacher);
-        }
-      }
+    // Kiểm tra xong mọi ca mới ghi: lớp + toàn bộ ca trong hai lượt ghi. Giáo
+    // viên phụ trách được suy ra từ lớp/ca (không cập nhật từng hồ sơ giáo viên).
+    await repo.createClass(newClass);
+    savedClassId = newId;
+    try {
+      await repo.createClassSections(createdSections);
+    } catch (err) {
+      // Lớp đã lưu: báo mã lớp để quản trị thêm ca vào đúng lớp, không tạo lại.
+      return NextResponse.json({
+        error: `Đã lưu lớp ${newId} (${newClass.name}) nhưng chưa lưu được ca học: ${err instanceof Error ? err.message : 'lỗi không rõ'}. ` +
+          `Không bấm tạo lại; mở lớp ${newId} để thêm ca rồi dùng "Lên lịch nhanh".`,
+        classId: newId,
+        savedClass: newClass,
+        stage: 'sections',
+      }, { status: 500 });
     }
-    const teacher = await repo.getTeacherById(teacherId);
+    const teacher = teachers.find(t => t.id === teacherId);
 
     await repo.addAuditLog({
       action: 'CREATE',
@@ -553,22 +577,38 @@ export async function POST(request: Request) {
 
       // Khi lớp có nhiều ca, không gửi override ở mức lớp để ca nào giữ lịch riêng của ca đó.
       const hasMultipleSections = createdSections.length > 1;
-      bulkScheduleResult = await bulkService.generateRecurringSlots({
-        classIds: [newId],
-        startDate,
-        endDate,
-        shiftId: hasMultipleSections ? undefined : newClass.shiftId,
-        startTime: hasMultipleSections ? undefined : newClass.startTime,
-        endTime: hasMultipleSections ? undefined : newClass.endTime,
-        scheduleDays: hasMultipleSections ? undefined : newClass.scheduleDays,
-        overwriteExisting: false,
-        actorId,
-      });
+      try {
+        bulkScheduleResult = await bulkService.generateRecurringSlots({
+          classIds: [newId],
+          startDate,
+          endDate,
+          shiftId: hasMultipleSections ? undefined : newClass.shiftId,
+          startTime: hasMultipleSections ? undefined : newClass.startTime,
+          endTime: hasMultipleSections ? undefined : newClass.endTime,
+          scheduleDays: hasMultipleSections ? undefined : newClass.scheduleDays,
+          overwriteExisting: false,
+          actorId,
+        });
+      } catch (err) {
+        // Lớp và ca đã lưu. Sinh lịch lại cho cùng lớp không tạo trùng buổi.
+        return NextResponse.json({
+          success: true,
+          class: newClass,
+          classId: newId,
+          bulkScheduleResult: null,
+          sectionCount: createdSections.length,
+          stage: 'schedule',
+          warning: `Đã lưu lớp ${newId} và ${createdSections.length} ca nhưng chưa sinh được lịch: ${err instanceof Error ? err.message : 'lỗi không rõ'}. ` +
+            `Không tạo lại lớp; dùng "Lên lịch nhanh" cho lớp ${newId} (chạy lại an toàn, không tạo trùng buổi).`,
+          message: `Đã tạo lớp ${newClass.name} (${newId}).`,
+        });
+      }
     }
 
     return NextResponse.json({
       success: true,
       class: newClass,
+      classId: newId,
       bulkScheduleResult,
       sectionCount: createdSections.length,
       message: `Tạo lớp ${newClass.name} (${newId}) với ${createdSections.length} ca học thành công!${
@@ -576,7 +616,10 @@ export async function POST(request: Request) {
       }`,
     });
   } catch (error: any) {
-    return NextResponse.json({ error: error?.message || 'Lỗi khi tạo lớp học' }, { status: 500 });
+    const message = error?.message || 'Lỗi khi tạo lớp học';
+    return NextResponse.json(savedClassId
+      ? { error: `Đã lưu lớp ${savedClassId} nhưng bước sau bị lỗi: ${message}. Không tạo lại; mở lớp ${savedClassId} để kiểm tra ca và lịch.`, classId: savedClassId }
+      : { error: message }, { status: 500 });
   }
 }
 
@@ -620,12 +663,13 @@ export async function DELETE(request: Request) {
 
     // 2. Đánh dấu hủy các ca tương lai bằng 1 thao tác batch (tránh vượt subrequests của Cloudflare Workers)
     const today = getTodayDateStr();
-    const allSlots = await repo.getAllScheduleSlots();
+    const allSlots = await repo.getScheduleSlotsForUpdate({ classId: id, dateFrom: today });
     let cancelledSlotsCount = 0;
     const slotsToCancel: ScheduleSlot[] = [];
 
     for (const slot of allSlots) {
-      if (slot.classId === id && slot.date >= today && slot.status !== "Đã hủy") {
+      // Buổi đã hoàn thành (kể cả hôm nay) là căn cứ tính lương, không hủy.
+      if (slot.status !== "Đã hủy" && slot.status !== "Đã hoàn thành") {
         slot.status = "Đã hủy";
         slotsToCancel.push(slot);
         cancelledSlotsCount++;

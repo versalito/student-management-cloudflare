@@ -21,7 +21,7 @@ import { useStudentCheckin } from '@/hooks/useStudentCheckin';
 import { overlapsWeekday } from '@/utils/weeklyOverlap';
 import {
   enrolledDays, groupChoices, offeredDays, sectionHours, weeklyRows, type WeeklyChoices,
-} from './weeklySchedule';
+} from '@/utils/weeklySchedule';
 import {
   Check,
   RotateCcw,

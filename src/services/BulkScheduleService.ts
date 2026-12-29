@@ -1,7 +1,7 @@
 import { IRepository } from '@/repositories/IRepository';
 import { repo as defaultRepo } from '@/repositories';
 import { ShiftService } from './ShiftService';
-import { ConflictEngine } from './ConflictEngine';
+import { ClassDayIndex } from './ConflictEngine';
 import { ScheduleSlot, ScheduleConflict } from '@/types/schedule';
 import { ClassEntity, ClassSection } from '@/types/classroom';
 
@@ -56,17 +56,14 @@ export class BulkScheduleService {
       previewOnly = false,
     } = params;
 
-    // 1. Đọc danh sách lớp học cần sinh lịch
-    const allClasses = await this.repo.getAllClasses();
-    let targetClasses: ClassEntity[] = [];
-
+    // 1. Đọc lớp, khung giờ và ca của các lớp cần sinh lịch: mỗi loại một lượt đọc,
+    // không đọc riêng từng lớp/giáo viên/ca trong vòng lặp (giới hạn subrequest của Worker).
+    const [allClasses, shifts] = await Promise.all([this.repo.getAllClasses(), ShiftService.getAllShifts()]);
     const isAll = classIds.length === 0 || classIds.includes('all') || classIds.includes('ALL');
-    if (isAll) {
-      targetClasses = allClasses.filter(c => c.status === 'Đang mở');
-    } else {
-      const idSet = new Set(classIds);
-      targetClasses = allClasses.filter(c => idSet.has(c.id));
-    }
+    const idSet = new Set(classIds);
+    const targetClasses: ClassEntity[] = isAll
+      ? allClasses.filter(c => c.status === 'Đang mở')
+      : allClasses.filter(c => idSet.has(c.id));
 
     if (targetClasses.length === 0) {
       return {
@@ -82,40 +79,39 @@ export class BulkScheduleService {
       };
     }
 
-    const conflictEngine = new ConflictEngine(this.repo);
-    const shifts = await ShiftService.getAllShifts();
+    const targetIds = targetClasses.map(c => c.id);
+    const [sectionRows, existingSlots] = await Promise.all([
+      targetIds.length === 1 ? this.repo.getClassSections(targetIds[0]) : this.repo.getAllClassSections(),
+      // Chỉ các buổi của đúng lớp trong khoảng ngày cần sinh, đọc đủ mọi trang.
+      this.repo.getScheduleSlotsForUpdate({ classIds: targetIds, dateFrom: startDate, dateTo: endDate }),
+    ]);
 
-    // Mỗi lớp có thể có nhiều ca học: đọc toàn bộ ca của từng lớp và sinh lịch cho từng ca.
+    // Mỗi lớp có thể có nhiều ca học: sinh lịch cho từng ca đang mở.
     // Lớp cũ chưa có ca (dữ liệu legacy) thì tự suy một "ca ảo" từ thông tin lớp.
     const sectionsByClass = new Map<string, ClassSection[]>();
+    for (const section of sectionRows) {
+      if (section.isActive === false || !targetIds.includes(section.classId)) continue;
+      const list = sectionsByClass.get(section.classId) ?? [];
+      list.push(section);
+      sectionsByClass.set(section.classId, list);
+    }
     for (const cls of targetClasses) {
-      const sections = await this.repo.getClassSections(cls.id);
-      const activeSections = sections.filter((s) => s.isActive !== false);
-      if (activeSections.length > 0) {
-        sectionsByClass.set(cls.id, activeSections);
-      } else {
-        sectionsByClass.set(cls.id, [
-          {
-            id: '',
-            classId: cls.id,
-            name: cls.name || 'Ca học',
-            shiftId: cls.shiftId,
-            startTime: cls.startTime,
-            endTime: cls.endTime,
-            scheduleDays: [...(cls.scheduleDays || [])],
-            teacherId: cls.teacherId,
-            isActive: true,
-            studentIds: [],
-          },
-        ]);
-      }
+      if (sectionsByClass.has(cls.id)) continue;
+      sectionsByClass.set(cls.id, [{
+        id: '',
+        classId: cls.id,
+        name: cls.name || 'Ca học',
+        shiftId: cls.shiftId,
+        startTime: cls.startTime,
+        endTime: cls.endTime,
+        scheduleDays: [...(cls.scheduleDays || [])],
+        teacherId: cls.teacherId,
+        isActive: true,
+        studentIds: [],
+      }]);
     }
     const shiftMap = new Map<number, (typeof shifts)[0]>();
     shifts.forEach(s => shiftMap.set(s.id, s));
-
-    // Lấy trước max id của ScheduleSlot để sinh ID tăng dần duy nhất
-    const initialSlots = await this.repo.getAllScheduleSlots();
-    let maxNum = await this.repo.getMaxScheduleSlotNumber();
 
     // Chuẩn bị danh sách ngày từ startDate đến endDate
     const dateList: string[] = [];
@@ -141,9 +137,18 @@ export class BulkScheduleService {
     const createdSlots: ScheduleSlot[] = [];
     const conflicts: BulkGenerateConflictItem[] = [];
 
-    // Giữ sẵn danh sách ca học trong bộ nhớ và cập nhật dần, tránh truy vấn lặp lại
-    // (Worker có giới hạn số subrequest cho mỗi lần chạy).
-    const workingSlots: ScheduleSlot[] = [...initialSlots];
+    // Tra cứu trong bộ nhớ: buổi đã có theo ca + ngày (hoặc lớp + ngày với buổi
+    // cũ chưa gán ca) và theo lớp + ngày để kiểm tra trùng. Chạy lại cùng khoảng
+    // ngày sẽ gặp buổi đã tạo nên không tạo trùng.
+    const existingByKey = new Map<string, ScheduleSlot>();
+    const slotKey = (classId: string, sectionId: string, date: string) =>
+      sectionId ? 'S|' + sectionId + '|' + date : 'C|' + classId + '|' + date;
+    for (const slot of existingSlots) {
+      if (slot.status === 'Đã hủy') continue;
+      const key = slotKey(slot.classId, slot.sectionId || '', slot.date);
+      if (!existingByKey.has(key)) existingByKey.set(key, slot);
+    }
+    const index = new ClassDayIndex(existingSlots);
     const slotsToCreate: ScheduleSlot[] = [];
     const slotsToUpdate: ScheduleSlot[] = [];
 
@@ -188,15 +193,11 @@ export class BulkScheduleService {
           const slotTeacherId = section.teacherId || cls.teacherId;
 
           // Ưu tiên khớp theo sectionId; dữ liệu cũ chưa có sectionId thì khớp theo lớp + ngày.
-          const existingSlot = workingSlots.find((s) => {
-            if (section.id) {
-              return s.sectionId === section.id && s.date === dateStr && s.status !== 'Đã hủy';
-            }
-            return s.classId === cls.id && s.date === dateStr && !s.sectionId && s.status !== 'Đã hủy';
-          });
+          const existingSlot = existingByKey.get(slotKey(cls.id, section.id, dateStr));
 
           if (existingSlot) {
-            if (overwriteExisting) {
+            // Buổi đã hoàn thành là căn cứ tính lương: không ghi đè giáo viên/giờ.
+            if (overwriteExisting && existingSlot.status !== 'Đã hoàn thành') {
               const updatedSlot: ScheduleSlot = {
                 ...existingSlot,
                 sectionId: section.id || existingSlot.sectionId,
@@ -209,7 +210,7 @@ export class BulkScheduleService {
                 status: 'Đã lên lịch',
               };
 
-              const check = await conflictEngine.checkScheduleConflict(updatedSlot, existingSlot.id, workingSlots);
+              const check = index.conflicts(updatedSlot, existingSlot.id);
               if (check.hasConflict) {
                 conflictCount++;
                 conflicts.push({
@@ -220,8 +221,8 @@ export class BulkScheduleService {
                 });
               } else {
                 slotsToUpdate.push(updatedSlot);
-                const idx = workingSlots.findIndex((s) => s.id === existingSlot.id);
-                if (idx >= 0) workingSlots[idx] = updatedSlot;
+                index.replace(existingSlot, updatedSlot);
+                existingByKey.set(slotKey(cls.id, section.id, dateStr), updatedSlot);
                 updatedCount++;
                 createdSlots.push(updatedSlot);
               }
@@ -232,7 +233,8 @@ export class BulkScheduleService {
           }
 
           // Trường hợp chưa có slot: Kiểm tra xung đột
-          const candidateSlot: Omit<ScheduleSlot, 'id'> = {
+          const candidateSlot: ScheduleSlot = {
+            id: '',
             classId: cls.id,
             sectionId: section.id || undefined,
             teacherId: slotTeacherId,
@@ -246,7 +248,7 @@ export class BulkScheduleService {
             status: 'Đã lên lịch',
           };
 
-          const conflictResult = await conflictEngine.checkScheduleConflict(candidateSlot, undefined, workingSlots);
+          const conflictResult = index.conflicts(candidateSlot);
 
           if (conflictResult.hasConflict) {
             conflictCount++;
@@ -257,22 +259,26 @@ export class BulkScheduleService {
               conflicts: conflictResult.conflicts,
             });
           } else {
-            maxNum++;
-            const newSlotId = `SCH${maxNum.toString().padStart(4, '0')}`;
-            const newSlot: ScheduleSlot = {
-              id: newSlotId,
-              ...candidateSlot,
-            };
-            slotsToCreate.push(newSlot);
-            workingSlots.push(newSlot);
+            slotsToCreate.push(candidateSlot);
+            index.add(candidateSlot);
+            existingByKey.set(slotKey(cls.id, section.id, dateStr), candidateSlot);
             createdCount++;
-            createdSlots.push(newSlot);
+            createdSlots.push(candidateSlot);
           }
         }
       }
     }
 
-    // Ghi một lượt xuống cơ sở dữ liệu thay vì gọi riêng từng ca.
+    // Cấp mã sau khi biết số buổi cần tạo: không có buổi mới thì không đọc mã lớn nhất.
+    if (slotsToCreate.length > 0) {
+      let maxNum = await this.repo.getMaxScheduleSlotNumber();
+      for (const slot of slotsToCreate) {
+        maxNum++;
+        slot.id = `SCH${maxNum.toString().padStart(4, '0')}`;
+      }
+    }
+
+    // Ghi theo lô thay vì gọi riêng từng ca.
     if (!previewOnly && slotsToCreate.length > 0) {
       await this.repo.createScheduleSlotsBatch(slotsToCreate);
     }

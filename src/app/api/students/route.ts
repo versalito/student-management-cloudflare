@@ -3,6 +3,7 @@ import { isStudyTarget, nextBlock } from '@/lib/universities';
 import { repo } from '@/repositories';
 import { MAX_STUDENT_PAGE_LIMIT } from '@/repositories/IRepository';
 import { StudentService } from '@/services/StudentService';
+import { applyEnrollment, EnrollmentError, planInitialEnrollments } from '@/services/EnrollmentService';
 import { authenticate, isSelfOrStaff } from '@/lib/auth/session';
 import { getTeacherStudentIds, teacherTeachesStudent } from '@/lib/auth/studentScope';
 
@@ -121,7 +122,8 @@ export async function POST(request: Request) {
       gender = 'Nam',
       address,
       enrolledClassIds = [],
-      fastOnboarding = false,
+      enrollments,
+      allowDuplicate = false,
       actorName = 'Quản trị viên',
       homeTown,
       gradeLevel = 'Lớp 12',
@@ -146,6 +148,32 @@ export async function POST(request: Request) {
     const selectedBlock = examBlock === undefined ? nextBlock(targetUniversity, '', true) : examBlock;
     if (!isStudyTarget(targetUniversity, selectedBlock)) {
       return NextResponse.json({ error: 'Vui lòng chọn trường và tổ hợp khối V hoặc H phù hợp.' }, { status: 400 });
+    }
+
+    // Kiểm tra lịch ghi danh trước khi tạo tài khoản để không để lại hồ sơ dở dang.
+    let plans;
+    try {
+      plans = await planInitialEnrollments(enrollments, enrolledClassIds);
+    } catch (error) {
+      if (error instanceof EnrollmentError) {
+        return NextResponse.json({ error: error.message }, { status: error.status });
+      }
+      throw error;
+    }
+
+    // Gửi lại form sau khi mất phản hồi không được tạo thêm tài khoản thứ hai.
+    const trimmedPhone = typeof phone === 'string' ? phone.trim() : '';
+    if (trimmedPhone && allowDuplicate !== true) {
+      const sameName = name.trim().toLocaleLowerCase('vi');
+      const { students: matches } = await repo.getStudentsPage({ search: trimmedPhone, limit: 20 });
+      const existing = matches.find(s => (s.phone || '').trim() === trimmedPhone &&
+        s.name.trim().toLocaleLowerCase('vi') === sameName);
+      if (existing) {
+        return NextResponse.json({
+          error: `Học viên ${existing.name} (${existing.id}) với số điện thoại này đã có trong hệ thống. Hãy mở hồ sơ đó để gán lớp.`,
+          existingStudentId: existing.id,
+        }, { status: 409 });
+      }
     }
 
     const studentService = new StudentService(repo);
@@ -194,22 +222,31 @@ export async function POST(request: Request) {
       await repo.updateStudent(student);
     }
 
-    // Gán học sinh vào các lớp nếu có chọn
-    if (enrolledClassIds && Array.isArray(enrolledClassIds) && enrolledClassIds.length > 0) {
-      for (const classId of enrolledClassIds) {
-        const cls = await repo.getClassById(classId);
-        if (!cls || cls.studentIds.includes(student.id)) continue;
-        cls.studentIds.push(student.id);
-        await repo.updateClass(cls);
+    // Tài khoản đã tạo xong: lỗi gán ca được trả về để quản trị gán lại trên hồ sơ
+    // này (không tạo lại học viên).
+    const enrolled: string[] = [];
+    const enrollmentErrors: { classId: string; error: string }[] = [];
+    for (const plan of plans) {
+      try {
+        await applyEnrollment(auth.user, { ...plan, studentId: student.id });
+        enrolled.push(plan.classId!);
+      } catch (error) {
+        enrollmentErrors.push({
+          classId: plan.classId!,
+          error: error instanceof Error ? error.message : 'Không gán được ca học',
+        });
       }
-      student.enrolledClassIds = enrolledClassIds;
     }
+    student.enrolledClassIds = enrolled;
 
     return NextResponse.json({
       success: true,
       student,
       defaultPassword: result.defaultPassword,
-      message: `Thêm học viên ${student.id} (${student.name}) thành công`,
+      enrollmentErrors,
+      message: enrollmentErrors.length
+        ? `Đã tạo học viên ${student.id} (${student.name}) nhưng chưa gán được ${enrollmentErrors.length} lớp. Mở "Phân lớp" của học viên này để gán lại.`
+        : `Thêm học viên ${student.id} (${student.name}) thành công`,
     });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Lỗi khi tạo học viên' }, { status: 500 });
