@@ -227,7 +227,29 @@ export default function AdminClassesPage() {
       toast.error('Vui lòng điền đủ Tên lớp, Chuyên môn và Giảng viên');
       return;
     }
+    await submitNewClass(false);
+  };
 
+  const resetNewClassForm = () => {
+    setShowAddClassModal(false);
+    setNewClassFormData({
+      name: '',
+      subject: '',
+      teacherId: teachers[0]?.id || '',
+      shiftId: 1,
+      startTime: '18:30',
+      endTime: '20:30',
+      scheduleDays: [2, 4, 6],
+      isRecurring: true,
+      meetingLink: '',
+      autoGenerateSchedule: true,
+      generateMonths: 3,
+    });
+    setDraftSections([]);
+  };
+
+  const submitNewClass = async (allowDuplicateName: boolean) => {
+    if (addClassLoading) return;
     setAddClassLoading(true);
     try {
       // Ca gốc lấy từ form; các ca bổ sung lấy từ draftSections (đã bỏ ca trống).
@@ -247,27 +269,25 @@ export default function AdminClassesPage() {
         body: JSON.stringify({
           ...newClassFormData,
           sections: [baseSection, ...extraSections],
+          allowDuplicateName,
         }),
       });
       const data = await res.json();
       if (res.ok) {
         toast.success(data.message || 'Tạo lớp học mới thành công');
-        setShowAddClassModal(false);
-        setNewClassFormData({
-          name: '',
-          subject: '',
-          teacherId: teachers[0]?.id || '',
-          shiftId: 1,
-          startTime: '18:30',
-          endTime: '20:30',
-          scheduleDays: [2, 4, 6],
-          isRecurring: true,
-          meetingLink: '',
-          autoGenerateSchedule: true,
-          generateMonths: 3,
-        });
-        setDraftSections([]);
+        // Lớp và ca đã lưu nhưng chưa sinh lịch: nêu mã lớp và cách tiếp tục.
+        if (data.warning) toast.error(data.warning);
+        resetNewClassForm();
         await loadData();
+      } else if (data.classId) {
+        // Lớp đã được lưu dù bước sau lỗi: đóng form để không bấm tạo lại lớp trùng.
+        toast.error(data.error);
+        resetNewClassForm();
+        await loadData();
+      } else if (res.status === 409 && data.existingClassId) {
+        setAddClassLoading(false);
+        if (window.confirm(data.error + '\n\nVẫn tạo thêm một lớp cùng tên?')) await submitNewClass(true);
+        return;
       } else {
         toast.error(data.error || 'Tạo lớp học thất bại');
       }

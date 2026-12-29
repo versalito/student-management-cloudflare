@@ -7,6 +7,38 @@ export interface ConflictCheckResult {
   message?: string;
 }
 
+/**
+ * Buổi học nhóm theo lớp + ngày để kiểm tra xung đột trong một lượt ghi lô mà
+ * không quét lại toàn bộ danh sách (hoặc gọi lại cơ sở dữ liệu) cho mỗi buổi.
+ */
+export class ClassDayIndex {
+  private readonly byKey = new Map<string, ScheduleSlot[]>();
+
+  constructor(slots: Iterable<ScheduleSlot> = []) {
+    for (const slot of slots) this.add(slot);
+  }
+
+  add(slot: ScheduleSlot): void {
+    const key = slot.classId + '|' + slot.date;
+    const list = this.byKey.get(key);
+    if (list) list.push(slot);
+    else this.byKey.set(key, [slot]);
+  }
+
+  /** Thay bản ghi cũ (theo id) bằng bản đã sửa, kể cả khi đổi ngày/lớp. */
+  replace(previous: ScheduleSlot, next: ScheduleSlot): void {
+    const list = this.byKey.get(previous.classId + '|' + previous.date);
+    const index = list?.findIndex(slot => slot.id === previous.id) ?? -1;
+    if (list && index >= 0) list.splice(index, 1);
+    this.add(next);
+  }
+
+  conflicts(candidate: Omit<ScheduleSlot, 'id'>, excludeSlotId?: string): ConflictCheckResult {
+    const sameDay = this.byKey.get(candidate.classId + '|' + candidate.date) ?? [];
+    return ConflictEngine.toResult(ConflictEngine.findConflicts(candidate, sameDay, excludeSlotId));
+  }
+}
+
 export class ConflictEngine {
   constructor(private repo: IRepository) {}
 
@@ -39,18 +71,45 @@ export class ConflictEngine {
   public async checkScheduleConflict(
     newSlot: Omit<ScheduleSlot, 'id'>, 
     excludeSlotId?: string,
-    preloadedSlots?: ScheduleSlot[]
+    preloadedSlots?: Iterable<ScheduleSlot>
   ): Promise<ConflictCheckResult> {
     const allSlots = preloadedSlots ?? await this.repo.getAllScheduleSlots();
+    return ConflictEngine.toResult(ConflictEngine.findConflicts(newSlot, allSlots, excludeSlotId));
+  }
+
+  /** Gói danh sách xung đột thành kết quả kèm thông báo tổng hợp. */
+  public static toResult(conflicts: ScheduleConflict[]): ConflictCheckResult {
+    if (!conflicts.length) return { hasConflict: false, conflicts: [] };
+    return {
+      hasConflict: true,
+      conflicts,
+      message: `Phát hiện xung đột lịch học: ${conflicts.map(c => c.message).join('; ')}`,
+    };
+  }
+
+  /**
+   * Quy tắc xung đột, không đọc dữ liệu: cùng lớp, cùng ngày, giao giờ. Hai ca
+   * khác nhau của cùng lớp do hai giáo viên khác nhau được dạy song song; cùng
+   * ca, cùng giáo viên hoặc một bên là buổi cũ chưa gán ca thì trùng. Truyền vào
+   * danh sách đã lọc theo lớp + ngày để không quét cả bảng cho mỗi buổi.
+   */
+  public static findConflicts(
+    newSlot: Omit<ScheduleSlot, 'id'>,
+    slots: Iterable<ScheduleSlot>,
+    excludeSlotId?: string
+  ): ScheduleConflict[] {
     const conflicts: ScheduleConflict[] = [];
 
-    for (const slot of allSlots) {
+    for (const slot of slots) {
       // Bỏ qua chính slot đang cập nhật hoặc slot đã bị hủy
       if (excludeSlotId && slot.id === excludeSlotId) continue;
       if (slot.status === 'Đã hủy') continue;
 
       // Phải cùng ngày học
       if (slot.date !== newSlot.date) continue;
+      // Ca khác mã chỉ được dạy song song khi khác giáo viên (tránh chấm công hai lần).
+      if (slot.sectionId && newSlot.sectionId && slot.sectionId !== newSlot.sectionId &&
+        slot.teacherId !== newSlot.teacherId) continue;
 
       // Kiểm tra trùng thời gian: Giao nhau theo giờ thực tế HOẶC cùng shiftId (nếu thiếu giờ)
       const hasTimeCollision = (slot.startTime && slot.endTime && newSlot.startTime && newSlot.endTime)
@@ -74,18 +133,6 @@ export class ConflictEngine {
       }
     }
 
-    if (conflicts.length > 0) {
-      const summaryMsg = conflicts.map(c => c.message).join('; ');
-      return {
-        hasConflict: true,
-        conflicts,
-        message: `Phát hiện xung đột lịch học: ${summaryMsg}`,
-      };
-    }
-
-    return {
-      hasConflict: false,
-      conflicts: [],
-    };
+    return conflicts;
   }
 }

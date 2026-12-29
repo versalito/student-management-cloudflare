@@ -273,6 +273,20 @@ export class SupabaseClassRepo {
     return section;
   }
 
+  public async createClassSections(sections: ClassSection[]): Promise<ClassSection[]> {
+    if (!sections.length) return [];
+    bumpReferenceVersion(REFERENCE_CACHE_SCOPE);
+    const client = this.getClient();
+    if (!client) throw new Error("Supabase Cloud client is not configured. Please set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in .env.local");
+
+    const { error } = await client.from('class_sections').insert(sections.map(mapClassSectionToDb));
+    if (error) throw new Error(error.message);
+    for (const section of sections) {
+      if (section.studentIds?.length) await this.replaceSectionStudents(section.id, section.studentIds);
+    }
+    return sections;
+  }
+
   public async updateClassSection(section: ClassSection): Promise<ClassSection> {
     bumpReferenceVersion(REFERENCE_CACHE_SCOPE);
     const client = this.getClient();

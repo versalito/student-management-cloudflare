@@ -3,6 +3,7 @@ import { repo } from '@/repositories';
 import { cachedJson } from '@/lib/cache/referenceCache';
 import { AuthService } from '@/services/AuthService';
 import { authenticate, isSelfOrStaff } from '@/lib/auth/session';
+import { DEFAULT_SESSION_RATE, parseSessionRate, sessionRate } from '@/utils/teacherPay';
 
 export const dynamic = 'force-dynamic';
 
@@ -89,7 +90,10 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { name, specialty, hourlyRate = 300000, phone, bio, fastOnboarding = false } = body;
+    const { name, specialty, phone, bio, fastOnboarding = false } = body;
+    const parsedRate = parseSessionRate(body);
+    if (parsedRate.error) return NextResponse.json({ error: parsedRate.error }, { status: 400 });
+    const rate = parsedRate.rate ?? DEFAULT_SESSION_RATE;
 
     if (!name || !name.trim()) {
       return NextResponse.json({ error: 'Vui lòng nhập họ và tên giáo viên' }, { status: 400 });
@@ -118,9 +122,10 @@ export async function POST(request: Request) {
       id: newId,
       name: trimmedName,
       specialty: effectiveSpecialty,
-      hourlyRate: Number(hourlyRate) || 300000,
+      // Một mức đ/ca cho cả trường mới và trường cũ để không lệch nhau.
+      hourlyRate: rate,
       phone: effectivePhone,
-      ratePerSession: Number(body.ratePerSession) || 250000,
+      ratePerSession: rate,
       bio: effectiveBio || `Giảng viên phụ trách bộ môn ${effectiveSpecialty}`,
       status: 'Đang dạy' as const,
       assignedClassIds: [],
@@ -276,11 +281,16 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: "Vui lòng cung cấp ID, họ tên và chuyên môn" }, { status: 400 });
     }
 
+    // Form cũ chỉ gửi `hourlyRate` nhưng nhập đ/ca; form mới gửi `ratePerSession`.
+    const parsedRate = parseSessionRate({ ratePerSession, hourlyRate });
+    if (parsedRate.error) return NextResponse.json({ error: parsedRate.error }, { status: 400 });
+
     const existing = await repo.getTeacherById(id);
     if (!existing) {
       return NextResponse.json({ error: "Không tìm thấy giảng viên" }, { status: 404 });
     }
 
+    const previousRate = sessionRate(existing);
     const updatedTeacher = {
       ...existing,
       name,
@@ -288,8 +298,8 @@ export async function PUT(request: Request) {
       phone: phone || existing.phone,
       bio: bio !== undefined ? bio : existing.bio,
       status: status || existing.status,
-      ratePerSession: ratePerSession !== undefined ? Number(ratePerSession) : existing.ratePerSession,
-      hourlyRate: hourlyRate !== undefined ? Number(hourlyRate) : (ratePerSession !== undefined ? Number(ratePerSession) : existing.hourlyRate),
+      // Chỉ ghi khi quản trị nhập giá cho giáo viên này; không đụng giá khi không gửi.
+      ...(parsedRate.rate !== undefined ? { ratePerSession: parsedRate.rate, hourlyRate: parsedRate.rate } : {}),
     };
     const updated = await repo.updateTeacher(updatedTeacher);
 
@@ -312,10 +322,20 @@ export async function PUT(request: Request) {
       userRole: auth.user.role,
       targetResource: "TEACHER",
       targetId: id,
-      details: "Cập nhật thông tin giảng viên " + id + " - " + name + " (Chuyên môn: " + specialty + ")",
+      details: "Cập nhật thông tin giảng viên " + id + " - " + name + " (Chuyên môn: " + specialty + ")" +
+        (parsedRate.rate !== undefined && parsedRate.rate !== previousRate
+          ? `. Đơn giá: ${previousRate.toLocaleString('vi-VN')} → ${parsedRate.rate.toLocaleString('vi-VN')} đ/ca (kỳ lương đã chốt giữ giá cũ)`
+          : ''),
     });
 
-    return NextResponse.json({ success: true, teacher: updated, message: "Cập nhật giảng viên " + id + " thành công" });
+    const rateChanged = parsedRate.rate !== undefined && parsedRate.rate !== previousRate;
+    return NextResponse.json({
+      success: true, teacher: updated, message: "Cập nhật giảng viên " + id + " thành công",
+      // Chưa lưu đơn giá theo từng buổi: kỳ chưa chốt tính lại toàn bộ theo giá mới.
+      warning: rateChanged
+        ? 'Đơn giá mới áp dụng cho mọi buổi hoàn thành của kỳ lương chưa chốt (kể cả buổi trước ngày đổi giá). Chốt kỳ trước khi đổi giá nếu cần giữ giá cũ.'
+        : undefined,
+    });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || "Lỗi khi cập nhật giảng viên" }, { status: 500 });
   }

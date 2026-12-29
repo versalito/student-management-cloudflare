@@ -31,7 +31,7 @@ test('lưu thông tin lớp không sinh lịch và không ghi đè ca', async t 
 test('tạo lớp không gán học phí mặc định, kể cả khi giao diện cũ gửi kèm số tiền', async () => {
   for (const tuitionFee of [undefined, 1500000]) {
     const response = await createClass(authed(url, { method: 'POST', body: JSON.stringify({
-      name: 'Lớp vẽ', subject: 'Vẽ', teacherId: 'GV001', isRecurring: false,
+      name: 'Lớp vẽ ' + (tuitionFee ?? 'mặc định'), subject: 'Vẽ', teacherId: 'GV001', isRecurring: false,
       autoGenerateSchedule: false, tuitionFee,
     }) }));
     assert.ok(response.ok);
@@ -55,8 +55,9 @@ test('đổi ca không sửa buổi hoàn thành, buổi chưa phân ca và ca k
   const classId = 'CLASS_EDIT';
   await repo.createClass({ id: classId, name: 'Hình họa', teacherId: 'GV001', subject: 'Vẽ',
     tuitionFee: 0, scheduleDays: [2], status: 'Đang mở', studentIds: [] });
+  // Ca B song song do giáo viên khác dạy (cùng giáo viên trùng giờ sẽ bị chặn vì tính công hai lần).
   for (const id of ['A', 'B']) {
-    await repo.createClassSection({ id, classId, name: id, teacherId: 'GV001',
+    await repo.createClassSection({ id, classId, name: id, teacherId: id === 'A' ? 'GV001' : 'GV002',
       startTime: '08:00', endTime: '10:00', shiftId: 1, scheduleDays: [2], isActive: true });
   }
   const slot: ScheduleSlot = { id: 'one', classId, sectionId: 'A', subject: 'Vẽ', teacherId: 'GV001',

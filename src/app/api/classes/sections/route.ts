@@ -1,4 +1,4 @@
-import { invalidClassFields, upcomingSlot, generateSectionDays } from '@/services/ClassEditService';
+import { invalidClassFields, upcomingSlot, generateSectionDays, sameTeacherOverlap } from '@/services/ClassEditService';
 import { notifyPortal } from '@/services/LiveUpdates';
 import { NextResponse } from 'next/server';
 import { repo } from '@/repositories';
@@ -151,6 +151,8 @@ export async function POST(request: Request) {
       isActive: true,
       studentIds: [],
     };
+    const overlap = sameTeacherOverlap([...existing, section], section.id);
+    if (overlap) return NextResponse.json({ error: overlap }, { status: 400 });
     await repo.createClassSection(section);
     const generated = body.generateAddedDays === true && cls.status !== 'Đã kết thúc'
       ? await generateSectionDays(section, section.scheduleDays, auth.user.id) : {};
@@ -229,6 +231,11 @@ export async function PUT(request: Request) {
         (sec.startTime !== previous.startTime || sec.endTime !== previous.endTime)) {
       sec.name = sec.name.replace(/( \(\d{2}:\d{2} - \d{2}:\d{2}\))+$/, '') + ' (' + sec.startTime + ' - ' + sec.endTime + ')';
     }
+    const timingChanged = sec.teacherId !== previous.teacherId || sec.startTime !== previous.startTime ||
+      sec.endTime !== previous.endTime || sec.isActive !== previous.isActive ||
+      [...sec.scheduleDays].sort().join() !== [...previous.scheduleDays].sort().join();
+    const overlap = timingChanged && sameTeacherOverlap([...sectionsOfClass.filter(s => s.id !== sec.id), sec], sec.id);
+    if (overlap) return NextResponse.json({ error: overlap }, { status: 400 });
     await repo.updateClassSection(sec);
 
     // Khi đổi giáo viên của một ca: cập nhật assignedClassIds cho giáo viên cũ/mới
@@ -354,12 +361,12 @@ export async function DELETE(request: Request) {
 
     // Hủy các buổi học tương lai của ca thay vì xóa cứng, dùng batch update để tránh lỗi subrequests.
     const today = getTodayDateStr();
-    const allSlots = await repo.getAllScheduleSlots();
+    const allSlots = await repo.getScheduleSlotsForUpdate({ sectionIds: [id], dateFrom: today });
     let cancelledSlotsCount = 0;
     const slotsToCancel: ScheduleSlot[] = [];
     for (const slot of allSlots) {
-      if (slot.sectionId !== id) continue;
-      if (slot.date < today || slot.status === "Đã hủy") continue;
+      // Buổi đã hoàn thành (kể cả hôm nay) là căn cứ tính lương, không hủy.
+      if (slot.status === "Đã hủy" || slot.status === "Đã hoàn thành") continue;
       slot.status = "Đã hủy";
       slotsToCancel.push(slot);
       cancelledSlotsCount++;

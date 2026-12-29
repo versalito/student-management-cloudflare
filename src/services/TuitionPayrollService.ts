@@ -1,6 +1,25 @@
 import { IRepository } from '@/repositories/IRepository';
 import type { Teacher } from '@/types/teacher';
 import { TuitionInvoice, PayrollRecord } from '@/types/finance';
+import { payableSlots, sessionRate as resolveSessionRate } from '@/utils/teacherPay';
+
+/** Kỳ lương đã chốt/đã trả: giữ nguyên số buổi, đơn giá và số tiền lúc chốt. */
+export function isClosedPayroll(record: Pick<PayrollRecord, 'status'> | null | undefined): boolean {
+  return record?.status === 'Đã chốt' || record?.status === 'Đã thanh toán';
+}
+
+/**
+ * Khoảng ngày của tháng `YYYY-MM` để lọc buổi học ở tầng dữ liệu. Cột
+ * `schedule_slots.date` là kiểu `date` của PostgreSQL: ngày không tồn tại như
+ * `2026-11-31` làm cả truy vấn lỗi, nên phải dùng đúng ngày cuối tháng.
+ */
+export function monthRange(month: string) {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  if (!match) throw new Error('Tháng không hợp lệ, cần dạng YYYY-MM: ' + month);
+  // Ngày 0 của tháng kế tiếp = ngày cuối của tháng này (UTC, không lệch múi giờ).
+  const lastDay = new Date(Date.UTC(Number(match[1]), Number(match[2]), 0)).getUTCDate();
+  return { dateFrom: month + '-01', dateTo: month + '-' + String(lastDay).padStart(2, '0') };
+}
 
 /** Tháng hiện tại theo giờ Việt Nam, dạng YYYY-MM. */
 function currentMonth(): string {
@@ -20,14 +39,14 @@ const SYSTEM_ACTOR: FinanceActor = { id: 'SYSTEM', name: 'Hệ thống', role: '
 /** Dùng chung công thức cho tổng quan chỉ đọc và thao tác ghi bảng lương. */
 export function payrollForSessions(teacher: Pick<Teacher, 'ratePerSession' | 'hourlyRate'>, totalSlots: number) {
   const totalHours = totalSlots * 2;
-  // Chuẩn thực tế Mr. Thuyết: Lương giảng viên tính cố định theo ca dạy (ratePerSession)
-  const sessionRate = teacher.ratePerSession || teacher.hourlyRate || 250000;
+  // Lương giảng viên tính cố định theo ca dạy, đơn vị đ/ca.
+  const sessionRate = resolveSessionRate(teacher);
   const grossSalary = totalSlots * sessionRate;
   // Chỉ thưởng khi thực sự có ca dạy hoàn thành trong tháng.
   const bonus = totalSlots === 0 ? 0 : totalSlots >= 12 ? 1000000 : 500000;
   const deduction = 0;
   const netSalary = grossSalary + bonus - deduction;
-  return { totalSlots, totalHours, grossSalary, bonus, deduction, netSalary };
+  return { totalSlots, totalHours, sessionRate, grossSalary, bonus, deduction, netSalary };
 }
 
 export class TuitionPayrollService {
@@ -177,16 +196,15 @@ export class TuitionPayrollService {
       throw new Error(`Không tìm thấy giáo viên với mã ${teacherId}`);
     }
 
-    // Lấy tất cả lịch dạy đã hoàn thành trong tháng đó
-    const allSlots = await this.repo.getScheduleSlotsByTeacherId(teacherId);
-    const completedSlotsInMonth = allSlots.filter(
-      s => s.date.startsWith(month) && s.status === 'Đã hoàn thành'
-    );
-
-    const { totalSlots, totalHours, grossSalary, bonus, deduction, netSalary } =
-      payrollForSessions(teacher, completedSlotsInMonth.length);
-
+    // Kỳ đã chốt hoặc đã trả: không tính lại theo đơn giá mới.
     let existingPayroll = await this.repo.getPayrollByTeacherId(teacherId, month);
+    if (isClosedPayroll(existingPayroll)) return existingPayroll!;
+
+    // Chỉ buổi đã hoàn thành trong tháng; buổi trùng giờ cùng lớp chỉ tính một lần.
+    const monthSlots = await this.repo.getScheduleSlotsForUpdate({ teacherId, ...monthRange(month) });
+    const { totalSlots, totalHours, sessionRate, grossSalary, bonus, deduction, netSalary } =
+      payrollForSessions(teacher, payableSlots(monthSlots).length);
+
     if (!existingPayroll) {
       existingPayroll = {
         id: `PAY_${teacherId}_${month.replace('-', '')}`,
@@ -194,7 +212,8 @@ export class TuitionPayrollService {
         month,
         totalSlots,
         totalHours,
-        hourlyRate: teacher.hourlyRate,
+        // Cột cũ `hourly_rate`: lưu đơn giá đ/ca lúc tính để giữ giá lịch sử.
+        hourlyRate: sessionRate,
         grossSalary,
         bonus,
         deduction,
@@ -205,7 +224,7 @@ export class TuitionPayrollService {
     } else {
       existingPayroll.totalSlots = totalSlots;
       existingPayroll.totalHours = totalHours;
-      existingPayroll.hourlyRate = teacher.hourlyRate;
+      existingPayroll.hourlyRate = sessionRate;
       existingPayroll.grossSalary = grossSalary;
       existingPayroll.bonus = bonus;
       existingPayroll.deduction = deduction;

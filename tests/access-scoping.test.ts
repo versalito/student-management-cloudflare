@@ -463,8 +463,9 @@ test('Access scoping: giáo viên vẫn nhận được ca chưa phân công', a
         classId: cls.id,
         name: 'Ca trống',
         shiftId: 1,
-        startTime: '07:00',
-        endTime: '09:00',
+        // Giờ không trùng ca khác của GV001 trong lớp (trùng giờ cùng giáo viên bị chặn).
+        startTime: '05:00',
+        endTime: '06:00',
         scheduleDays: [2, 4],
         isActive: true,
         studentIds: [],

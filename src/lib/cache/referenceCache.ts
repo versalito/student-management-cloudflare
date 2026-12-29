@@ -125,12 +125,36 @@ export function bumpReferenceVersion(scope: string): void {
   localVersions.set(scope, (localVersions.get(scope) || 0) + 1);
   const kv = getKvBinding();
   if (!kv) return;
-  void kv
+  // Một thao tác ghi nhiều dòng (tạo lớp 21 ca) gọi bump nhiều lần. Mỗi lần
+  // `put` là một lượt gọi KV, nên chỉ giữ một lượt đang chạy và một lượt cuối.
+  // Lượt ghi của request đã kết thúc có thể không bao giờ xong trong Worker:
+  // quá 5 giây thì coi như mất và ghi lượt mới.
+  const pending = pendingBumps.get(scope);
+  if (pending && Date.now() - pending.since < 5000) {
+    pending.dirty = true;
+    return;
+  }
+  const state = { dirty: false, since: Date.now() };
+  pendingBumps.set(scope, state);
+  const write = (): Promise<void> => kv
     .put(`${VERSION_PREFIX}${scope}`, `${Date.now()}-${Math.random().toString(36).slice(2)}`, {
       expirationTtl: 24 * 60 * 60,
     })
-    .catch(() => undefined);
+    .catch(() => undefined)
+    .then(() => {
+      if (pendingBumps.get(scope) !== state) return;
+      if (state.dirty) {
+        state.dirty = false;
+        state.since = Date.now();
+        return write();
+      }
+      pendingBumps.delete(scope);
+    });
+  void write();
 }
+
+/** Lượt ghi version đang chạy theo scope; `dirty` = có bump mới cần ghi thêm một lần. */
+const pendingBumps = new Map<string, { dirty: boolean; since: number }>();
 
 /**
  * Đọc qua cache. `producer` chỉ chạy khi miss.

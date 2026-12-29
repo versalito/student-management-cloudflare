@@ -6,8 +6,10 @@ import { blockLabel, schoolLabel } from '@/lib/universities';
 import { Header } from '@/components/common/Header';
 import { RoleGuard } from '@/components/common/RoleGuard';
 import { Student } from '@/types/student';
-import { ClassEntity } from '@/types/classroom';
-import { formatClassTimeLabel } from '@/utils/schedule';
+import type { CatalogClass, ClassCatalog } from '@/app/api/student/classes/catalog';
+import { ClassShiftAssigner } from '@/components/admin/ClassShiftAssigner';
+import { enrollmentPayload, type EnrollmentPayload } from '@/utils/enrollmentPlan';
+import type { WeeklyChoices } from '@/utils/weeklySchedule';
 import dynamic from 'next/dynamic';
 import { usePageState } from '@/hooks/usePageState';
 import { readJson, useLiveQuery } from '@/hooks/useLiveQuery';
@@ -127,8 +129,12 @@ export default function AdminStudentsPage() {
     username: string;
     defaultPassword: string;
     phone: string;
+    enrollmentErrors: { classId: string; error: string }[];
   } | null>(null);
   const [copiedHandover, setCopiedHandover] = useState(false);
+  // Học viên trùng SĐT + họ tên đã có: mở hồ sơ cũ thay vì tạo thêm tài khoản.
+  const [duplicateStudentId, setDuplicateStudentId] = useState<string | null>(null);
+  const [draftEnrollments, setDraftEnrollments] = useState<Record<string, WeeklyChoices>>({});
 
   // Modal / Sheet Thêm Học Viên Đầy Đủ
   const [showAddModal, setShowAddModal] = useState(false);
@@ -139,7 +145,6 @@ export default function AdminStudentsPage() {
     gender: 'Nam' as 'Nam' | 'Nữ',
     dateOfBirth: '2008-01-01',
     address: 'TP. Hà Nội',
-    selectedClassIds: [] as string[],
     parentPhone: '',
     homeTown: '',
     gradeLevel: 'Lớp 12',
@@ -153,14 +158,15 @@ export default function AdminStudentsPage() {
     remainingSessions: 12,
   });
 
+  // Danh mục lớp + ca thật kèm lựa chọn hiện tại của học viên đang phân lớp.
+  const catalogUrl = selectedStudent
+    ? '/api/student/classes?studentId=' + encodeURIComponent(selectedStudent.id)
+    : showAddModal ? '/api/student/classes' : null;
   const catalog = useLiveQuery(
-    showAddModal || selectedStudent ? '/api/classes' : null,
-    signal => readJson<{ classes: ClassEntity[] }>('/api/classes', signal),
+    catalogUrl,
+    signal => readJson<ClassCatalog>(catalogUrl!, signal),
     60000
   );
-  const classes = catalog.data?.classes ?? [];
-  const emptyClasses = catalog.loading ? 'Đang tải lớp học…' :
-    catalog.failed ? 'Không tải được danh sách lớp.' : 'Chưa có lớp học nào trong hệ thống.';
 
   const loadStudents = React.useCallback(async (
     p = 1,
@@ -314,6 +320,7 @@ export default function AdminStudentsPage() {
           username: data.student.id.toLowerCase(),
           defaultPassword: data.defaultPassword || '123456',
           phone: data.student.phone || '',
+          enrollmentErrors: [],
         });
         setFastData({ name: '', phone: '' });
         toast.success('Tiếp nhận học viên thành công');
@@ -338,7 +345,14 @@ export default function AdminStudentsPage() {
       toast.error('Vui lòng nhập tên trường khác');
       return;
     }
+    const enrollments = [];
+    for (const [classId, choices] of Object.entries(draftEnrollments)) {
+      const cls = catalog.data?.classes.find(c => c.id === classId);
+      const payload = cls && enrollmentPayload(cls, catalog.data?.sectionsMap[classId] || [], choices);
+      if (payload) enrollments.push({ classId, ...payload });
+    }
     setAddLoading(true);
+    setDuplicateStudentId(null);
     try {
       const res = await fetch('/api/students', {
         method: 'POST',
@@ -349,7 +363,7 @@ export default function AdminStudentsPage() {
           gender: newStudentData.gender,
           dateOfBirth: newStudentData.dateOfBirth,
           address: newStudentData.address,
-          enrolledClassIds: newStudentData.selectedClassIds,
+          enrollments,
           parentPhone: newStudentData.parentPhone,
           homeTown: newStudentData.homeTown,
           gradeLevel: newStudentData.gradeLevel,
@@ -372,14 +386,15 @@ export default function AdminStudentsPage() {
           username: data.student.id.toLowerCase(),
           defaultPassword: data.defaultPassword || '123456',
           phone: data.student.phone || '',
+          enrollmentErrors: data.enrollmentErrors || [],
         });
+        setDraftEnrollments({});
         setNewStudentData({
           name: '',
           phone: '',
           gender: 'Nam',
           dateOfBirth: '2008-01-01',
           address: 'TP. Hà Nội',
-          selectedClassIds: [],
           parentPhone: '',
           homeTown: '',
           gradeLevel: 'Lớp 12',
@@ -392,9 +407,11 @@ export default function AdminStudentsPage() {
           totalSessionsInMonth: 12,
           remainingSessions: 12,
         });
-        toast.success('Thêm hồ sơ học viên thành công');
+        if (data.enrollmentErrors?.length) toast.error(data.message);
+        else toast.success('Thêm hồ sơ học viên thành công');
         await loadStudents(page, pageSize, searchTerm);
       } else {
+        if (data.existingStudentId) setDuplicateStudentId(data.existingStudentId);
         toast.error(data.error || 'Thêm học viên thất bại');
       }
     } catch (e: any) {
@@ -426,35 +443,44 @@ export default function AdminStudentsPage() {
     }
   };
 
-  const handleEnrollChange = async (classId: string, action: 'ENROLL' | 'UNENROLL') => {
-    if (!selectedStudent) return;
+  /** Lưu lịch của một lớp rồi tải lại danh mục ca và danh sách học viên. */
+  const saveAssignment = async (cls: CatalogClass, payload: EnrollmentPayload) => {
+    if (!selectedStudent) return false;
     try {
       const res = await fetch('/api/classes/enroll', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          classId,
-          studentId: selectedStudent.id,
-          action,
-        }),
+        body: JSON.stringify({ classId: cls.id, studentId: selectedStudent.id, ...payload }),
       });
       const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || (action === 'ENROLL' ? 'Đã đăng ký lớp' : 'Đã huỷ đăng ký lớp'));
-        let updatedClasses = [...(selectedStudent.enrolledClassIds || [])];
-        if (action === 'ENROLL') {
-          updatedClasses.push(classId);
-        } else {
-          updatedClasses = updatedClasses.filter((id) => id !== classId);
-        }
-        const updatedSt = { ...selectedStudent, enrolledClassIds: updatedClasses };
-        setSelectedStudent(updatedSt);
-        setStudents((prev) => prev.map((s) => (s.id === updatedSt.id ? updatedSt : s)));
-      } else {
-        toast.error(data.error || 'Thao tác thất bại');
+      if (!res.ok) {
+        toast.error(data.error || 'Không lưu được ca học');
+        // Dữ liệu có thể đã đổi ở thiết bị khác: lấy lại sĩ số và lựa chọn mới nhất.
+        void catalog.refresh();
+        return false;
       }
-    } catch (e: any) {
-      toast.error(e?.message || 'Lỗi mạng');
+      toast.success(data.message || 'Đã lưu ca học');
+      await catalog.refresh();
+      void loadStudents(page, pageSize, searchTerm);
+      return true;
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Lỗi mạng');
+      return false;
+    }
+  };
+
+  /** Mở phân lớp cho học viên đã có (sau khi tạo xong hoặc khi phát hiện trùng). */
+  const openAssignmentFor = async (studentId: string) => {
+    try {
+      const res = await fetch('/api/students/' + encodeURIComponent(studentId), { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok || !data.student) throw new Error(data.error || 'Không tải được hồ sơ học viên');
+      setShowAddModal(false);
+      setCreatedStudentInfo(null);
+      setDuplicateStudentId(null);
+      setSelectedStudent(data.student);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Lỗi mạng');
     }
   };
 
@@ -1033,6 +1059,20 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
                   </div>
                 )}
               </div>
+              {createdStudentInfo.enrollmentErrors.length > 0 && (
+                <div role="alert" className="rounded-card border border-warning bg-warning-soft p-3 text-[13px] space-y-2">
+                  <p className="font-semibold">Tài khoản đã tạo nhưng chưa gán được các lớp sau:</p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    {createdStudentInfo.enrollmentErrors.map(item => (
+                      <li key={item.classId}><span className="font-mono">{item.classId}</span>: {item.error}</li>
+                    ))}
+                  </ul>
+                  <p className="text-muted-foreground">Không tạo lại học viên. Gán lại ca trên hồ sơ này.</p>
+                  <Button size="sm" onClick={() => void openAssignmentFor(createdStudentInfo.id)}>
+                    Gán ca cho {createdStudentInfo.id}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </Sheet>
@@ -1199,40 +1239,25 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
               />
             </Field>
 
-            <Field label="Gán vào lớp học ban đầu">
-              <div className="border border-line rounded-card p-3 max-h-40 overflow-y-auto space-y-2 bg-muted/40">
-                {classes.map((cls) => (
-                  <label
-                    key={cls.id}
-                    className="flex items-center gap-2 p-1.5 rounded-field hover:bg-card transition-colors cursor-pointer text-sm"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={newStudentData.selectedClassIds.includes(cls.id)}
-                      onChange={(e) => {
-                        if (e.target.checked) {
-                          setNewStudentData((prev) => ({
-                            ...prev,
-                            selectedClassIds: [...prev.selectedClassIds, cls.id],
-                          }));
-                        } else {
-                          setNewStudentData((prev) => ({
-                            ...prev,
-                            selectedClassIds: prev.selectedClassIds.filter((id) => id !== cls.id),
-                          }));
-                        }
-                      }}
-                      className="rounded border-line text-primary focus:ring-primary"
-                    />
-                    <span className="font-mono font-bold text-foreground">{cls.id}</span>
-                    <span className="text-muted-foreground">- {cls.name}</span>
-                  </label>
-                ))}
-                {classes.length === 0 && (
-                  <p className="text-xs text-subtle-foreground">{emptyClasses}</p>
-                )}
+            <Field label="Xếp lớp và ca ban đầu">
+              <div className="border border-line rounded-card p-3 max-h-[28rem] overflow-y-auto bg-muted/40">
+                <ClassShiftAssigner
+                  catalog={catalog.data}
+                  loading={catalog.loading}
+                  failed={!!catalog.failed}
+                  onRefresh={() => void catalog.refresh()}
+                  draft={{ value: draftEnrollments, onChange: setDraftEnrollments }}
+                />
               </div>
             </Field>
+            {duplicateStudentId && (
+              <div role="alert" className="rounded-card border border-warning bg-warning-soft p-3 text-[13px] space-y-2">
+                <p>Học viên này đã có hồ sơ <span className="font-mono font-semibold">{duplicateStudentId}</span>. Không tạo thêm tài khoản.</p>
+                <Button size="sm" type="button" onClick={() => void openAssignmentFor(duplicateStudentId)}>
+                  Mở phân lớp của {duplicateStudentId}
+                </Button>
+              </div>
+            )}
           </form>
         </Sheet>
 
@@ -1255,58 +1280,16 @@ Lưu ý: Vui lòng đăng nhập và đổi mật khẩu trong lần đầu sử
             </div>
           }
         >
-          <div className="space-y-3">
-            <p className="text-xs font-semibold text-muted-foreground">
-              Danh sách lớp học trong hệ thống:
-            </p>
-            <div className="divide-y divide-line border border-line rounded-card overflow-hidden">
-              {classes.map((cls) => {
-                const isEnrolled = (selectedStudent?.enrolledClassIds || []).includes(cls.id);
-                return (
-                  <div
-                    key={cls.id}
-                    className="p-3.5 flex items-center justify-between gap-3 hover:bg-muted/40 transition-colors"
-                  >
-                    <div>
-                      <div className="font-semibold text-sm text-foreground flex items-center gap-2">
-                        <span>{cls.name}</span>
-                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-line">
-                          {cls.id}
-                        </span>
-                      </div>
-                      <div className="text-[12px] text-muted-foreground mt-0.5">
-                        Lịch: Thứ {cls.scheduleDays?.join(', ') || '—'} •{' '}
-                        {formatClassTimeLabel(cls)}
-                      </div>
-                    </div>
-
-                    {isEnrolled ? (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => handleEnrollChange(cls.id, 'UNENROLL')}
-                      >
-                        Hủy đăng ký
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => handleEnrollChange(cls.id, 'ENROLL')}
-                      >
-                        Đăng ký lớp
-                      </Button>
-                    )}
-                  </div>
-                );
-              })}
-              {classes.length === 0 && (
-                <div className="p-6 text-center text-sm text-muted-foreground">
-                  {emptyClasses}
-                </div>
-              )}
-            </div>
-          </div>
+          {selectedStudent && (
+            <ClassShiftAssigner
+              key={selectedStudent.id}
+              catalog={catalog.data}
+              loading={catalog.loading}
+              failed={!!catalog.failed}
+              onRefresh={() => void catalog.refresh()}
+              onSave={saveAssignment}
+            />
+          )}
         </Sheet>
 
         {/* Sheet Xác Nhận Xoá Học Viên */}

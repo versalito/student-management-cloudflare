@@ -149,6 +149,8 @@ export interface IRepository {
   getSectionsByTeacherId(teacherId: string): Promise<ClassSection[]>;
   getAllClassSections(): Promise<ClassSection[]>;
   createClassSection(section: ClassSection): Promise<ClassSection>;
+  /** Nhiều ca mới trong một lần ghi (ca mới chưa có học viên). */
+  createClassSections(sections: ClassSection[]): Promise<ClassSection[]>;
   updateClassSection(section: ClassSection): Promise<ClassSection>;
   deleteClassSection(id: string): Promise<boolean>;
   saveStudentSchedule(update: EnrollmentUpdate): Promise<void>;
@@ -166,6 +168,11 @@ export interface IRepository {
   getAllScheduleSlots(): Promise<ScheduleSlot[]>;
   /** Số lớn nhất trong các mã `SCHxxxx` — để sinh mã mới mà không đọc cả bảng. */
   getMaxScheduleSlotNumber(): Promise<number>;
+  /**
+   * Buổi học đủ mọi cột (kể cả chấm công) theo bộ lọc, đọc hết các trang.
+   * Dùng trước khi ghi lại theo lô bằng `updateScheduleSlotsBatch`.
+   */
+  getScheduleSlotsForUpdate(query: ScheduleSlotQuery): Promise<ScheduleSlot[]>;
   getScheduleSlotById(id: string): Promise<ScheduleSlot | null>;
   getScheduleSlotsByTeacherId(teacherId: string): Promise<ScheduleSlot[]>;
   getScheduleSlotsByClassId(classId: string): Promise<ScheduleSlot[]>;

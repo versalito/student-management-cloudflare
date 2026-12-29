@@ -2,7 +2,7 @@ import type { ClassEntity, ClassSection } from '@/types/classroom';
 import type { TimeShift } from '@/types/schedule';
 
 export type CatalogClass = Pick<ClassEntity,
-  'id' | 'name' | 'teacherId' | 'scheduleDays' | 'subject' | 'startTime' | 'endTime' | 'shiftId' | 'meetingLink'
+  'id' | 'name' | 'teacherId' | 'scheduleDays' | 'subject' | 'startTime' | 'endTime' | 'shiftId' | 'meetingLink' | 'status'
 >;
 
 export interface ClassCatalog {
@@ -18,11 +18,15 @@ export function studentCatalog(
   classes: ClassEntity[],
   sections: ClassSection[],
   teachers: { id: string; name: string }[],
-  shifts: TimeShift[]
+  shifts: TimeShift[],
+  /** Quản trị cần thấy lớp đã kết thúc mà học viên còn ghi danh để rời lớp. */
+  includeEndedEnrollments = false
 ): ClassCatalog {
   const teacherIds = new Set<string>();
   const enrolled = new Set<string>();
-  const visible = classes.filter(cls => cls.status !== 'Đã kết thúc');
+  const enrolledInSection = new Set(sections.filter(sec => sec.studentIds?.includes(studentId)).map(sec => sec.classId));
+  const visible = classes.filter(cls => cls.status !== 'Đã kết thúc' || (includeEndedEnrollments &&
+    (cls.studentIds.includes(studentId) || enrolledInSection.has(cls.id))));
   const sectionsMap = Object.fromEntries(visible.map(cls => [cls.id, [] as ClassSection[]]));
 
   // Only project this student's enrollment and the total headcount.
@@ -39,10 +43,10 @@ export function studentCatalog(
     });
   }
   const catalog = visible.map(cls => {
-    const { id, name, teacherId, subject, startTime, endTime, scheduleDays, shiftId } = cls;
+    const { id, name, teacherId, subject, startTime, endTime, scheduleDays, shiftId, status } = cls;
     if (cls.studentIds.includes(studentId)) enrolled.add(id);
     teacherIds.add(teacherId);
-    return { id, name, teacherId, subject, startTime, endTime, scheduleDays, shiftId,
+    return { id, name, teacherId, subject, startTime, endTime, scheduleDays, shiftId, status,
       meetingLink: enrolled.has(id) ? cls.meetingLink : undefined };
   });
   return {
